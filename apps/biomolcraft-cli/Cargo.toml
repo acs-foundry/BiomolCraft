@@ -11,6 +11,7 @@ description = "Headless CLI, Craft Link v1 client, and storytold/craft-mcp-serve
 workspace = true
 
 [dependencies]
+bio-interface.workspace = true
 biomol-enzyme.workspace = true
 biomol-model.workspace = true
 biomol-modules.workspace = true

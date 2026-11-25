@@ -8,6 +8,7 @@
 
 pub mod anm;
 pub mod gbsa;
+pub mod md_analysis;
 pub mod md_rust;
 pub mod openmm;
 
@@ -19,6 +20,10 @@ pub use anm::{
 };
 use craftbio_report::escape_markup;
 pub use gbsa::{GbSaEnergyTerms, GbSaReport, compute_gbsa_energy};
+pub use md_analysis::{
+    HBondOccupancy, MdFrameMetrics, MdTrajectoryAnalysis, ResidueRmsf, analyze_md_trajectory,
+    apply_rmsf_to_bfactors, render_md_analytics_markdown, render_md_analytics_svg,
+};
 pub use md_rust::{LocalMdReport, MdTracePoint, run_local_langevin_md};
 pub use openmm::{
     OpenMmBiomolConfig, OpenMmBiomolResult, OpenMmEnvStatus, check_openmm_biomol_env,

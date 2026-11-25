@@ -7,10 +7,18 @@
 //! - Geometric thermostabilizing disulfide bridge engineering (`Cβ–Cβ` 3.4–4.6 Å, `Cα–Cα` 4.2–6.8 Å).
 //! - Fast fold stability `ΔΔG_fold` mutation heuristic.
 
+pub mod ddg;
+
+pub use ddg::{
+    AA20, DDG_SIGN_CONVENTION, DdgBackend, DmsScanReport, DmsSiteSummary, PointDdgResult,
+    evaluate_ddg_fold_point, render_dms_csv, render_dms_heatmap_svg, render_dms_markdown,
+    resolve_proteindesign_python, run_dms_scan_rust, run_dms_scan_with_backend,
+};
+
 use std::fmt::Write as _;
 
 use craftbio_scene::{LineOverlay, SphereOverlay};
-use craftbio_struct::{Biomolecule, ResidueClass, compute_sasa, dist3};
+use craftbio_struct::{Biomolecule, ResidueClass, dist3};
 use serde::{Deserialize, Serialize};
 
 /// Detected 3D catalytic triad or dyad motif.
@@ -497,7 +505,7 @@ pub fn design_stabilizing_disulfides(mol: &Biomolecule) -> Vec<DisulfideProposal
     proposals
 }
 
-/// Fast fold-stability `ΔΔG_fold` heuristic (kcal/mol; negative = stabilizing) for a point mutation.
+/// Calibrated fold-stability `ΔΔG_fold` (`ΔG_mut − ΔG_wt`, kcal/mol; negative = stabilizing) for a point mutation.
 #[must_use]
 pub fn estimate_mutation_ddg_fold(
     mol: &Biomolecule,
@@ -505,27 +513,8 @@ pub fn estimate_mutation_ddg_fold(
     res_seq: i32,
     new_aa: char,
 ) -> f64 {
-    let sasa = compute_sasa(&mol.atoms, 1.4, 24);
-    let Some(ch) = mol.chain(chain) else {
-        return 0.0;
-    };
-    let Some(res) = ch.residues.iter().find(|r| r.res_seq == res_seq) else {
-        return 0.0;
-    };
-    let rsasa: f64 = res.atom_indices.iter().map(|&i| sasa[i]).sum();
-    let burial = (1.0 - (rsasa / 160.0).clamp(0.0, 1.0)).clamp(0.0, 1.0);
-    let hydro = |aa: char| match aa {
-        'I' | 'V' | 'L' | 'F' | 'M' | 'W' => 1.8,
-        'A' | 'C' | 'Y' => 0.9,
-        'G' | 'T' | 'S' | 'P' => 0.0,
-        'H' | 'N' | 'Q' => -0.8,
-        'D' | 'E' | 'K' | 'R' => -1.6,
-        _ => 0.0,
-    };
-    let d_hydro = hydro(new_aa.to_ascii_uppercase()) - hydro(res.code);
-    // Burying hydrophobic sidechains stabilizes; burying polar charges destabilizes
-    let ddg = -burial * d_hydro * 1.15;
-    (ddg * 100.0).round() / 100.0
+    ddg::evaluate_ddg_fold_point(mol, chain, res_seq, new_aa)
+        .map_or(0.0, |r| r.ddg_kcal_mol)
 }
 
 /// Build 3D visual overlays (`SphereOverlay` tunnels & active sites + `LineOverlay` disulfide previews).

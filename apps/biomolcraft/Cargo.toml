@@ -11,6 +11,7 @@ description = "BiomolCraft: Pure-Rust wgpu 3D Biomolecular Visualization, Intera
 workspace = true
 
 [dependencies]
+bio-interface.workspace = true
 biomol-enzyme.workspace = true
 biomol-model.workspace = true
 biomol-modules.workspace = true

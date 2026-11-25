@@ -10,6 +10,11 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use bio_interface::{
+    PpiDockConfig, PpiDockReport, ToolAvailability, probe_denovo_toolchain,
+    render_ppi_dock_markdown, run_ppi_docking, write_ppi_dock_multimodel_pdb,
+};
+use biomol_enzyme::{AA20, DmsScanReport, render_dms_markdown, run_dms_scan_rust};
 use biomol_model::{
     RamaRegion, RamaResidueKind, classify_ramachandran, tug_atom_with_sculpting,
 };
@@ -17,7 +22,10 @@ use biomol_modules::{
     ModuleId, discover_installed_plugins, run_adc_module, run_antibody_module, run_enzyme_module,
     run_ncrna_module, run_pk_tmdd_module,
 };
-use biomol_physics::{OpenMmEnvStatus, check_openmm_biomol_env};
+use biomol_physics::{
+    MdTrajectoryAnalysis, OpenMmEnvStatus, analyze_md_trajectory, apply_rmsf_to_bfactors,
+    check_openmm_biomol_env, render_md_analytics_markdown,
+};
 use biomol_rna::{NcRnaAnalysisReport, analyze_ncrna_mrna, find_rna_preset, rna_presets};
 use biomol_script::{BiomolSession, PoseStatusTag, autocomplete_dsl, filter_command_palette};
 use craftbio_scene::{
@@ -199,6 +207,17 @@ pub struct BiomolCraftApp {
     agg_rescue_chain: String,
     agg_rescue_res: i32,
     agg_rescue_aa: char,
+
+    // Wave 10 (v1.3.0 — Horizonte 2): 20xL DMS ΔΔG_fold, MD Analytics (RMSD/RMSF/H-bonds),
+    // ProteinDesign GPU probe & Pure-Rust PPI Rigid-Body Docking
+    dms_chain: String,
+    dms_report: Option<DmsScanReport>,
+    md_analysis: Option<MdTrajectoryAnalysis>,
+    pd_toolchain: ToolAvailability,
+    ppi_partner_path: String,
+    ppi_rec_hotspots: String,
+    ppi_lig_hotspots: String,
+    ppi_report: Option<PpiDockReport>,
 }
 
 impl Default for BiomolCraftApp {
@@ -227,7 +246,7 @@ impl BiomolCraftApp {
             fetch_id_input: "1CRN".to_string(),
             console_input: String::new(),
             console_log: vec![
-                "BiomolCraft v1.2.0 — Interactive Ramachandran · 3D Aggregation & Rescue · Dunbrack χ1-χ4 Rotamers · SASA Burial · Rainbow/B-Factor · Auto-PAE · ViewDockX. Type 'help'.".to_string(),
+                "BiomolCraft v1.3.0 — 20×L DMS ΔΔG_fold · Pure-Rust PPI Docking · MD Analytics (RMSD/RMSF/H-Bonds) · ProteinDesign GPU · Ramachandran · 3D Aggregation · ViewDockX. Type 'help'.".to_string(),
                 link_status.to_string(),
             ],
             picked_atom_info: "Click any atom/residue in 3D or sequence strip to inspect".to_string(),
@@ -289,6 +308,14 @@ impl BiomolCraftApp {
             agg_rescue_chain: "A".to_string(),
             agg_rescue_res: 10,
             agg_rescue_aa: 'D',
+            dms_chain: "A".to_string(),
+            dms_report: None,
+            md_analysis: None,
+            pd_toolchain: probe_denovo_toolchain(),
+            ppi_partner_path: String::new(),
+            ppi_rec_hotspots: String::new(),
+            ppi_lig_hotspots: String::new(),
+            ppi_report: None,
         };
 
         if let Some(bundle_path) = startup.dock_bundle {
@@ -2089,6 +2116,142 @@ impl BiomolCraftApp {
             "Run full explicit/GBn2 GPU MD via `biomolcraft-cli md --engine openmm --pdb <file> --platform CUDA` and load the `.dcd` via `load_dcd` or Craft Link.",
         );
         ui.separator();
+        ui.strong("MD Trajectory Analytics (Kabsch RMSD · Per-Residue RMSF · Rg · H-Bond Occupancy)");
+        ui.horizontal(|ui| {
+            if ui.button("Analyze Loaded Trajectory").clicked()
+                && let Some(mol) = self.session.active_molecule()
+            {
+                match analyze_md_trajectory(mol, 3.5) {
+                    Ok(rep) => {
+                        self.session.last_module_markdown = render_md_analytics_markdown(&rep);
+                        self.status_line = format!(
+                            "MD Analytics: {} frames | Mean RMSD {:.2} Å | Mean Rg {:.2} Å | Max RMSF {:.2} Å | {} persistent H-bonds",
+                            rep.frame_count,
+                            rep.mean_rmsd_a,
+                            rep.mean_rg_a,
+                            rep.max_rmsf_a,
+                            rep.hbond_occupancies.len()
+                        );
+                        self.md_analysis = Some(rep);
+                    }
+                    Err(e) => self.status_line = e,
+                }
+            }
+            if self.md_analysis.is_some()
+                && ui.button("Paint RMSF → 3D B-Factor").clicked()
+                && let Some(ref rep) = self.md_analysis.clone()
+                && let Some(mol) = self.session.active_molecule_mut()
+            {
+                apply_rmsf_to_bfactors(mol, rep);
+                self.session.render_opts.color_scheme = ColorScheme::CrystallographicBfactor;
+                self.session.dirty_geometry = true;
+                self.sync_viewport_scene();
+                self.status_line = "Painted per-residue RMSF (Å) onto 3D B-factor palette.".to_string();
+            }
+        });
+
+        let mut jump_frame: Option<usize> = None;
+        if let Some(ref rep) = self.md_analysis {
+            ui.small(format!(
+                "Frames: {} | Mean RMSD: {:.2} Å (Max {:.2} Å) | Rg: {:.2}±{:.2} Å | Mean RMSF: {:.2} Å",
+                rep.frame_count,
+                rep.mean_rmsd_a,
+                rep.max_rmsd_a,
+                rep.mean_rg_a,
+                rep.std_rg_a,
+                rep.mean_rmsf_a
+            ));
+            let w_plot = ui.available_width().clamp(220.0, 340.0);
+            let h_plot = 78.0_f32;
+            let (resp, painter) =
+                ui.allocate_painter(egui::vec2(w_plot, h_plot), egui::Sense::click());
+            let rect = resp.rect;
+            painter.rect_filled(rect, 4.0, egui::Color32::from_rgb(15, 23, 42));
+            let nf = rep.frame_metrics.len().max(2);
+            let max_r = rep.max_rmsd_a.max(0.5) as f32 * 1.15;
+            let pts: Vec<egui::Pos2> = rep
+                .frame_metrics
+                .iter()
+                .enumerate()
+                .map(|(i, fm)| {
+                    let x = rect.left() + 6.0 + (i as f32 / (nf - 1) as f32) * (rect.width() - 12.0);
+                    let y = rect.bottom() - 6.0 - ((fm.ca_rmsd_a as f32) / max_r) * (rect.height() - 16.0);
+                    egui::pos2(x, y)
+                })
+                .collect();
+            if pts.len() >= 2 {
+                painter.add(egui::Shape::line(
+                    pts,
+                    egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(56, 189, 248)),
+                ));
+            }
+            painter.text(
+                rect.left_top() + egui::vec2(6.0, 3.0),
+                egui::Align2::LEFT_TOP,
+                format!("RMSD(t) max {:.2} Å (click frame)", rep.max_rmsd_a),
+                egui::FontId::monospace(9.5),
+                egui::Color32::from_rgb(203, 213, 225),
+            );
+            if resp.clicked()
+                && let Some(pos) = resp.interact_pointer_pos()
+                && !rep.frame_metrics.is_empty()
+            {
+                let frac = ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
+                let idx = ((frac * (rep.frame_metrics.len().saturating_sub(1)) as f32).round()) as usize;
+                jump_frame = Some(idx);
+            }
+
+            let (_r2, p2) = ui.allocate_painter(egui::vec2(w_plot, h_plot), egui::Sense::hover());
+            let r2 = _r2.rect;
+            p2.rect_filled(r2, 4.0, egui::Color32::from_rgb(15, 23, 42));
+            let nr = rep.residue_rmsf.len().max(2);
+            let max_f = rep.max_rmsf_a.max(0.5) as f32 * 1.15;
+            let pts2: Vec<egui::Pos2> = rep
+                .residue_rmsf
+                .iter()
+                .enumerate()
+                .map(|(i, rr)| {
+                    let x = r2.left() + 6.0 + (i as f32 / (nr - 1) as f32) * (r2.width() - 12.0);
+                    let y = r2.bottom() - 6.0 - ((rr.rmsf_a as f32) / max_f) * (r2.height() - 16.0);
+                    egui::pos2(x, y)
+                })
+                .collect();
+            if pts2.len() >= 2 {
+                p2.add(egui::Shape::line(
+                    pts2,
+                    egui::Stroke::new(1.8_f32, egui::Color32::from_rgb(45, 212, 191)),
+                ));
+            }
+            p2.text(
+                r2.left_top() + egui::vec2(6.0, 3.0),
+                egui::Align2::LEFT_TOP,
+                format!("RMSF(res) max {:.2} Å ({} peaks)", rep.max_rmsf_a, rep.flexible_peaks.len()),
+                egui::FontId::monospace(9.5),
+                egui::Color32::from_rgb(203, 213, 225),
+            );
+            if !rep.hbond_occupancies.is_empty() {
+                ui.small("Top Persistent H-Bonds (% frames):");
+                for hb in rep.hbond_occupancies.iter().take(6) {
+                    ui.monospace(format!(
+                        "{:>5.1}% {} — {} ({:.2}Å){}",
+                        hb.occupancy_pct,
+                        hb.donor_label,
+                        hb.acceptor_label,
+                        hb.mean_distance_a,
+                        if hb.is_interchain { " [IFACE]" } else { "" }
+                    ));
+                }
+            }
+        }
+        if let Some(fi) = jump_frame {
+            if let Some(mol) = self.session.active_molecule_mut() {
+                mol.set_active_frame(fi);
+            }
+            self.session.dirty_geometry = true;
+            self.sync_viewport_scene();
+            self.status_line = format!("Jumped 3D viewport to trajectory frame {}.", fi + 1);
+        }
+        ui.separator();
         ui.monospace(&self.session.last_module_markdown);
     }
 
@@ -2185,7 +2348,7 @@ impl BiomolCraftApp {
     }
 
     fn ui_enzyme_module(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Enzymes, Metals & Catalytic Triads");
+        ui.heading("Enzymes, Catalytic Triads & 20×L DMS ΔΔG_fold");
         if ui
             .button("Detect Active Site / Metal Coordination in 3D")
             .clicked()
@@ -2197,6 +2360,91 @@ impl BiomolCraftApp {
             self.session.render_opts.line_overlays = vis.line_overlays;
             self.session.last_module_markdown = vis.summary_markdown;
             self.session.dirty_geometry = true;
+            self.sync_viewport_scene();
+        }
+        ui.separator();
+        ui.strong("Calibrated Fold Stability ΔΔG_fold & 20×L DMS (ΔG_mut − ΔG_wt)");
+        ui.horizontal(|ui| {
+            ui.label("Chain:");
+            ui.add(egui::TextEdit::singleline(&mut self.dms_chain).desired_width(30.0));
+            if ui.button("Run 20×L DMS ΔΔG_fold").clicked()
+                && let Some(mol) = self.session.active_molecule()
+            {
+                let ch = self.dms_chain.trim().chars().next().unwrap_or('A');
+                match run_dms_scan_rust(mol, ch, None) {
+                    Ok(rep) => {
+                        self.session.last_module_markdown = render_dms_markdown(&rep);
+                        self.status_line = format!(
+                            "DMS ΔΔG_fold (Chain {}): {} residues × 19 = {} muts (mean antisym {:.2} kcal/mol).",
+                            rep.chain,
+                            rep.residues_scanned,
+                            rep.total_mutations_evaluated,
+                            rep.mean_antisymmetry_residual_kcal
+                        );
+                        self.dms_report = Some(rep);
+                    }
+                    Err(e) => self.status_line = e,
+                }
+            }
+        });
+        let mut focus_mut: Option<(char, i32, char)> = None;
+        if let Some(ref rep) = self.dms_report {
+            ui.small(format!(
+                "{} | {} muts | Antisym {:.2} kcal/mol",
+                rep.backend_used, rep.total_mutations_evaluated, rep.mean_antisymmetry_residual_kcal
+            ));
+            let cols = rep.sites.len().clamp(1, 64);
+            let w_hm = ui.available_width().clamp(220.0, 340.0);
+            let h_hm = 120.0_f32;
+            let (resp, painter) = ui.allocate_painter(egui::vec2(w_hm, h_hm), egui::Sense::hover());
+            let rect = resp.rect;
+            let cw = rect.width() / (cols as f32);
+            let ch_px = rect.height() / 20.0;
+            for (ci, site) in rep.sites.iter().take(cols).enumerate() {
+                for (ri, &aa) in AA20.iter().enumerate() {
+                    let v = site.ddg_row_aa20.get(ri).copied().unwrap_or(0.0);
+                    let col = if aa == site.wt_aa {
+                        egui::Color32::from_rgb(203, 213, 225)
+                    } else if v < 0.0 {
+                        let t = ((-v / 2.2).clamp(0.0, 1.0)) as f32;
+                        egui::Color32::from_rgb(
+                            (240.0 - 205.0 * t) as u8,
+                            (245.0 - 125.0 * t) as u8,
+                            252,
+                        )
+                    } else {
+                        let t = ((v / 3.2).clamp(0.0, 1.0)) as f32;
+                        egui::Color32::from_rgb(
+                            245,
+                            (245.0 - 190.0 * t) as u8,
+                            (245.0 - 195.0 * t) as u8,
+                        )
+                    };
+                    let cr = egui::Rect::from_min_size(
+                        egui::pos2(rect.left() + (ci as f32) * cw, rect.top() + (ri as f32) * ch_px),
+                        egui::vec2(cw + 0.4, ch_px + 0.4),
+                    );
+                    painter.rect_filled(cr, 0.0, col);
+                }
+            }
+            ui.small("Top Stabilizing Mutations (click to inspect in 3D):");
+            ui.horizontal_wrapped(|ui| {
+                for m in rep.top_stabilizing.iter().take(8) {
+                    if ui
+                        .small_button(format!("{} ({:+.2}±{:.1})", m.mutation_label, m.ddg_kcal_mol, m.uncertainty_kcal))
+                        .clicked()
+                    {
+                        focus_mut = Some((m.chain, m.res_seq, m.mut_aa));
+                    }
+                }
+            });
+        }
+        if let Some((ch, rs, aa)) = focus_mut {
+            self.mut_chain = ch.to_string();
+            self.mut_res_seq = rs;
+            self.mut_target_aa = aa;
+            let msg = self.session.focus_residue_3d(ch, rs);
+            self.status_line = format!("{msg} — ready to model {ch}:{rs}→{aa} in Modeling tab.");
             self.sync_viewport_scene();
         }
         ui.separator();
@@ -2337,7 +2585,8 @@ impl BiomolCraftApp {
     }
 
     fn ui_denovo_module(&mut self, ui: &mut egui::Ui) {
-        ui.heading("De Novo & Co-Fold Epitope Staging (0 GB Weights)");
+        ui.heading("De Novo Design (GPU) & Pure-Rust PPI Docking");
+        ui.small(&self.pd_toolchain.note);
         ui.horizontal(|ui| {
             ui.label("Target Chain:");
             ui.add(egui::TextEdit::singleline(&mut self.denovo_chain).desired_width(36.0));
@@ -2359,6 +2608,81 @@ impl BiomolCraftApp {
         {
             let cmd = format!("denovo {} {}", self.denovo_chain, self.denovo_hotspots);
             self.run_dsl(&cmd);
+        }
+        ui.separator();
+        ui.strong("Pure-Rust Rigid-Body Protein–Protein Docking (HADDOCK AIR)");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.ppi_partner_path)
+                .desired_width(f32::INFINITY)
+                .hint_text("/path/to/partner_peptide_or_binder.pdb"),
+        );
+        ui.horizontal(|ui| {
+            ui.label("Rec hotspots:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.ppi_rec_hotspots)
+                    .desired_width(90.0)
+                    .hint_text("1007,1012"),
+            );
+            ui.label("Lig:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.ppi_lig_hotspots)
+                    .desired_width(70.0)
+                    .hint_text("4,7"),
+            );
+        });
+        if ui.button("Run Pure-Rust PPI Docking onto Active Model").clicked()
+            && let Some(rec) = self.session.active_molecule().cloned()
+        {
+            let p_str = self.ppi_partner_path.trim().to_string();
+            match std::fs::read_to_string(&p_str)
+                .map_err(|e| e.to_string())
+                .and_then(|raw| {
+                    craftbio_struct::parse_structure_auto("ppi_partner", &raw)
+                        .map_err(|e| e.to_string())
+                }) {
+                Ok(lig) => {
+                    let parse_ids = |s: &str| -> Vec<i32> {
+                        s.split([',', ' '])
+                            .filter_map(|t| t.trim().parse::<i32>().ok())
+                            .collect()
+                    };
+                    let cfg = PpiDockConfig {
+                        receptor_hotspots: parse_ids(&self.ppi_rec_hotspots),
+                        ligand_hotspots: parse_ids(&self.ppi_lig_hotspots),
+                        num_rotations: 48,
+                        num_anchors: 16,
+                        top_k: 6,
+                        ..PpiDockConfig::default()
+                    };
+                    match run_ppi_docking(&rec, &lig, &cfg) {
+                        Ok(rep) => {
+                            let md = render_ppi_dock_markdown(&rep);
+                            let multi = write_ppi_dock_multimodel_pdb(&rec, &lig, &rep);
+                            let out_tmp = PathBuf::from("/tmp/biomolcraft_ppi_dock_poses.pdb");
+                            let _ = std::fs::write(&out_tmp, multi);
+                            self.session.last_module_markdown = md;
+                            self.status_line = format!(
+                                "PPI Docking complete ({} poses, top score {:.2}, ΔBSA {:.1} Å²) -> {}",
+                                rep.poses.len(),
+                                rep.poses.first().map_or(0.0, |p| p.composite_score),
+                                rep.poses.first().map_or(0.0, |p| p.interface_bsa_a2),
+                                out_tmp.display()
+                            );
+                            self.ppi_report = Some(rep);
+                        }
+                        Err(e) => self.status_line = e,
+                    }
+                }
+                Err(e) => self.status_line = format!("Failed to load PPI partner: {e}"),
+            }
+        }
+        if let Some(ref rep) = self.ppi_report
+            && let Some(best) = rep.poses.first()
+        {
+            ui.small(format!(
+                "Best pose #1: Score {:.2} | ΔBSA {:.1} Å² | H-bonds {} | Clashes {} (saved to /tmp/biomolcraft_ppi_dock_poses.pdb)",
+                best.composite_score, best.interface_bsa_a2, best.hbond_count, best.steric_clash_count
+            ));
         }
         ui.separator();
         ui.monospace(&self.session.last_module_markdown);
@@ -3246,7 +3570,7 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1520.0, 920.0])
             .with_title(
-                "BiomolCraft v1.2.0 — CraftBio Biomolecular 3D Studio · Ramachandran · 3D Aggregation · Dunbrack Rotamers · ViewDockX",
+                "BiomolCraft v1.3.0 — CraftBio Biomolecular 3D Studio · DMS ΔΔG_fold · PPI Docking · MD Analytics · Ramachandran · 3D Aggregation · ViewDockX",
             ),
         ..Default::default()
     };

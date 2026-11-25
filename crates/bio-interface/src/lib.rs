@@ -7,10 +7,13 @@
 pub mod ai_bridge;
 pub mod alascan;
 pub mod interface;
+pub mod ppi_dock;
 
 pub use ai_bridge::{
-    DeNovoRequest, DeNovoStagePlan, ToolAvailability, probe_denovo_toolchain,
-    render_denovo_markdown, stage_denovo_binder,
+    DeNovoRequest, DeNovoStagePlan, MsaCoverageReport, MpnnDesignCandidate, MpnnRunConfig,
+    MpnnRunReport, ToolAvailability, analyze_msa_coverage, parse_mpnn_fasta_output,
+    probe_denovo_toolchain, render_denovo_markdown, render_mpnn_markdown, render_msa_coverage_svg,
+    resolve_proteindesign_python, run_proteinmpnn_design, stage_denovo_binder,
 };
 pub use alascan::{
     AlaScanReport, AlaScanResidue, MutationProposal, SaturationSiteReport, run_alanine_scan,
@@ -19,6 +22,10 @@ pub use alascan::{
 pub use interface::{
     InterfaceContact, InterfaceReport, InterfaceResidueSummary, analyze_ppi_interface,
     render_interface_markdown,
+};
+pub use ppi_dock::{
+    PpiDockConfig, PpiDockPose, PpiDockReport, render_ppi_dock_markdown, run_ppi_docking,
+    write_ppi_dock_multimodel_pdb,
 };
 
 #[cfg(test)]

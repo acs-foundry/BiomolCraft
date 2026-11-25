@@ -7,7 +7,16 @@ mod mcp;
 
 use std::path::{Path, PathBuf};
 
-use biomol_enzyme::{analyze_enzyme_engineering, render_enzyme_markdown};
+use bio_interface::{
+    MpnnRunConfig, PpiDockConfig, analyze_msa_coverage, probe_denovo_toolchain,
+    render_mpnn_markdown, render_msa_coverage_svg, render_ppi_dock_markdown, run_ppi_docking,
+    run_proteinmpnn_design, write_ppi_dock_multimodel_pdb,
+};
+use biomol_enzyme::{
+    DdgBackend, analyze_enzyme_engineering, evaluate_ddg_fold_point, render_dms_csv,
+    render_dms_heatmap_svg, render_dms_markdown, render_enzyme_markdown,
+    run_dms_scan_with_backend,
+};
 use biomol_model::{
     audit_structure_prep, build_de_novo_peptide_3d, build_de_novo_rna_helix_3d, minimize_local_mm,
     mutate_and_repack_best_rotamer, mutate_residue_3d, swapna_nucleotide_3d,
@@ -18,8 +27,9 @@ use biomol_modules::{
     run_enzyme_module, run_ncrna_module, run_physics_anm_module, run_physics_gbsa_module,
 };
 use biomol_physics::{
-    OpenMmBiomolConfig, check_openmm_biomol_env, check_xtb_env, compute_gbsa_energy,
-    render_gbsa_markdown, render_rmsd_trace_svg, run_local_langevin_md, run_openmm_biomol_md,
+    OpenMmBiomolConfig, analyze_md_trajectory, apply_rmsf_to_bfactors, check_openmm_biomol_env,
+    check_xtb_env, compute_gbsa_energy, render_gbsa_markdown, render_md_analytics_markdown,
+    render_md_analytics_svg, render_rmsd_trace_svg, run_local_langevin_md, run_openmm_biomol_md,
 };
 use biomol_rna::{
     analyze_ncrna_mrna, find_rna_preset, render_rna_arc_svg, render_rna_markdown, rna_presets,
@@ -653,6 +663,117 @@ enum Commands {
         out_png: Option<PathBuf>,
         #[arg(long)]
         out_gif: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Calibrated fold-stability ΔΔG_fold (ΔG_mut − ΔG_wt) & 20×L Deep Mutational Scanning (Rust Tier-1 + opt-in ThermoMPNN/ESM2/FoldX GPU).
+    Ddg {
+        #[arg(long)]
+        pdb: PathBuf,
+        #[arg(long, default_value_t = 'A')]
+        chain: char,
+        #[arg(long, help = "Optional single point mutation (e.g. I16E or F55A); omit for full 20×L DMS")]
+        mutation: Option<String>,
+        #[arg(long, help = "Optional residue range for DMS (e.g. 53-68)")]
+        range: Option<String>,
+        #[arg(long, default_value = "auto", help = "auto | rust | thermompnn | esm2 | foldx")]
+        backend: String,
+        #[arg(long)]
+        out_json: Option<PathBuf>,
+        #[arg(long)]
+        out_csv: Option<PathBuf>,
+        #[arg(long)]
+        out_md: Option<PathBuf>,
+        #[arg(long)]
+        out_svg: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pure-Rust rigid-body Protein–Protein Docking with HADDOCK-style hotspot AIR guidance, 6-DOF refinement & iRMSD clustering.
+    PpiDock {
+        #[arg(long)]
+        receptor: PathBuf,
+        #[arg(long)]
+        ligand: PathBuf,
+        #[arg(long, help = "Comma-separated receptor chains (default: all protein chains)")]
+        receptor_chains: Option<String>,
+        #[arg(long, help = "Comma-separated ligand chains (default: all protein chains)")]
+        ligand_chains: Option<String>,
+        #[arg(long, help = "Comma-separated receptor hotspot residue numbers (e.g. 1007,1008,1012)")]
+        receptor_hotspots: Option<String>,
+        #[arg(long, help = "Comma-separated ligand hotspot residue numbers (e.g. 4,7)")]
+        ligand_hotspots: Option<String>,
+        #[arg(long, default_value_t = 72)]
+        rotations: usize,
+        #[arg(long, default_value_t = 20)]
+        anchors: usize,
+        #[arg(long, default_value_t = 10)]
+        top_k: usize,
+        #[arg(long)]
+        out_pdb: Option<PathBuf>,
+        #[arg(long)]
+        out_md: Option<PathBuf>,
+        #[arg(long)]
+        out_json: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// MD Trajectory Analytics: Kabsch backbone RMSD(t), per-residue RMSF, Rg, persistent H-bond occupancy % & SVG plots.
+    MdAnalyze {
+        #[arg(long)]
+        pdb: PathBuf,
+        #[arg(long, help = "Optional OpenMM/CHARMM .dcd trajectory")]
+        dcd: Option<PathBuf>,
+        #[arg(long, help = "Optional GROMACS .xtc trajectory")]
+        xtc: Option<PathBuf>,
+        #[arg(long, help = "If structure has 0 frames, run pure-Rust Langevin MD for N steps first")]
+        run_local_md: Option<usize>,
+        #[arg(long, default_value_t = 3.5)]
+        hbond_cutoff: f64,
+        #[arg(long)]
+        out_svg: Option<PathBuf>,
+        #[arg(long)]
+        out_md: Option<PathBuf>,
+        #[arg(long)]
+        out_json: Option<PathBuf>,
+        #[arg(long, help = "Write PDB with per-residue RMSF (Å) mapped onto B-factors")]
+        out_rmsf_pdb: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Live ProteinMPNN / LigandMPNN inverse folding via opt-in `$CRAFT_DATA_DIR/envs/proteindesign` GPU runtime.
+    DesignSeq {
+        #[arg(long)]
+        pdb: PathBuf,
+        #[arg(long, default_value = "A", help = "Comma-separated chains to design (e.g. B)")]
+        chains: String,
+        #[arg(long, help = "Comma-separated fixed residue positions (e.g. B:55,B:58)")]
+        fixed_positions: Option<String>,
+        #[arg(long, default_value_t = 8)]
+        num_seqs: usize,
+        #[arg(long, default_value_t = 0.1)]
+        temp: f64,
+        #[arg(long, default_value = "C")]
+        omit_aas: String,
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+        #[arg(long)]
+        ligand_mpnn: bool,
+        #[arg(long, default_value = "./mpnn_design_out")]
+        out_dir: PathBuf,
+        #[arg(long)]
+        out_md: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Analyze an `.a3m` or aligned `.fasta` MSA for per-position coverage depth, sequence identity, Neff & SVG coverage plot.
+    MsaCoverage {
+        #[arg(long)]
+        msa: PathBuf,
+        #[arg(long)]
+        out_svg: Option<PathBuf>,
+        #[arg(long)]
+        out_json: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -2361,6 +2482,302 @@ fn run() -> Result<(), String> {
                         "duration_ps": t_end,
                     }))
                     .map_err(|e| e.to_string())?
+                );
+            }
+        }
+        Commands::Ddg {
+            pdb,
+            chain,
+            mutation,
+            range,
+            backend,
+            out_json,
+            out_csv,
+            out_md,
+            out_svg,
+            json,
+        } => {
+            let raw = std::fs::read_to_string(&pdb).map_err(|e| e.to_string())?;
+            let id = pdb.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
+            let mol = parse_structure_auto(id, &raw).map_err(|e| e.to_string())?;
+            if let Some(mut_spec) = mutation {
+                let s = mut_spec.trim();
+                let mut_aa = s
+                    .chars()
+                    .last()
+                    .filter(char::is_ascii_alphabetic)
+                    .ok_or_else(|| format!("invalid mutation spec '{mut_spec}' (expected e.g. I16E)"))?;
+                let digits: String = s.chars().filter(char::is_ascii_digit).collect();
+                let res_seq: i32 = digits
+                    .parse()
+                    .map_err(|_| format!("could not parse residue number from '{mut_spec}'"))?;
+                let pt = evaluate_ddg_fold_point(&mol, chain, res_seq, mut_aa).ok_or_else(|| {
+                    format!("residue {chain}:{res_seq} not found in '{}'", pdb.display())
+                })?;
+                if let Some(jp) = out_json {
+                    let s = serde_json::to_string_pretty(&pt).map_err(|e| e.to_string())?;
+                    std::fs::write(&jp, s).map_err(|e| e.to_string())?;
+                }
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&pt).map_err(|e| e.to_string())?
+                    );
+                } else {
+                    println!(
+                        "{} ({}, burial {:.0}%): ΔΔG_fold = {:+.2} ± {:.2} kcal/mol [{}] (antisym {:.2}) — {}",
+                        pt.mutation_label,
+                        pt.ss,
+                        pt.burial_fraction * 100.0,
+                        pt.ddg_kcal_mol,
+                        pt.uncertainty_kcal,
+                        pt.classification,
+                        pt.antisymmetry_residual_kcal,
+                        pt.rationale
+                    );
+                }
+            } else {
+                let res_range = if let Some(ref rng) = range {
+                    let parts: Vec<&str> = rng.split('-').collect();
+                    if parts.len() == 2 {
+                        let lo = parts[0].trim().parse::<i32>().map_err(|e| e.to_string())?;
+                        let hi = parts[1].trim().parse::<i32>().map_err(|e| e.to_string())?;
+                        Some((lo.min(hi), lo.max(hi)))
+                    } else {
+                        return Err(format!("invalid --range '{rng}' (expected START-END)"));
+                    }
+                } else {
+                    None
+                };
+                let bk = DdgBackend::parse_loose(&backend);
+                let rep = run_dms_scan_with_backend(&mol, Some(&pdb), chain, res_range, bk)?;
+                if let Some(jp) = out_json {
+                    let s = serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?;
+                    std::fs::write(&jp, s).map_err(|e| e.to_string())?;
+                }
+                if let Some(cp) = out_csv {
+                    std::fs::write(&cp, render_dms_csv(&rep)).map_err(|e| e.to_string())?;
+                }
+                if let Some(mp) = out_md {
+                    std::fs::write(&mp, render_dms_markdown(&rep)).map_err(|e| e.to_string())?;
+                }
+                if let Some(sp) = out_svg {
+                    std::fs::write(&sp, render_dms_heatmap_svg(&rep)).map_err(|e| e.to_string())?;
+                }
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?
+                    );
+                } else {
+                    println!("{}", render_dms_markdown(&rep));
+                }
+            }
+        }
+        Commands::PpiDock {
+            receptor,
+            ligand,
+            receptor_chains,
+            ligand_chains,
+            receptor_hotspots,
+            ligand_hotspots,
+            rotations,
+            anchors,
+            top_k,
+            out_pdb,
+            out_md,
+            out_json,
+            json,
+        } => {
+            let rec_raw = std::fs::read_to_string(&receptor).map_err(|e| e.to_string())?;
+            let lig_raw = std::fs::read_to_string(&ligand).map_err(|e| e.to_string())?;
+            let rec_id = receptor
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("receptor");
+            let lig_id = ligand
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("ligand");
+            let rec = parse_structure_auto(rec_id, &rec_raw).map_err(|e| e.to_string())?;
+            let lig = parse_structure_auto(lig_id, &lig_raw).map_err(|e| e.to_string())?;
+            let parse_chains = |opt: Option<String>| -> Vec<char> {
+                opt.map_or_else(Vec::new, |s| {
+                    s.split(',')
+                        .filter_map(|t| t.trim().chars().next())
+                        .collect()
+                })
+            };
+            let parse_ints = |opt: Option<String>| -> Vec<i32> {
+                opt.map_or_else(Vec::new, |s| {
+                    s.split(',')
+                        .filter_map(|t| t.trim().parse::<i32>().ok())
+                        .collect()
+                })
+            };
+            let cfg = PpiDockConfig {
+                receptor_chains: parse_chains(receptor_chains),
+                ligand_chains: parse_chains(ligand_chains),
+                receptor_hotspots: parse_ints(receptor_hotspots),
+                ligand_hotspots: parse_ints(ligand_hotspots),
+                num_rotations: rotations,
+                num_anchors: anchors,
+                top_k,
+                ..PpiDockConfig::default()
+            };
+            let rep = run_ppi_docking(&rec, &lig, &cfg)?;
+            if let Some(pp) = out_pdb {
+                let pdb_txt = write_ppi_dock_multimodel_pdb(&rec, &lig, &rep);
+                std::fs::write(&pp, pdb_txt).map_err(|e| e.to_string())?;
+            }
+            if let Some(mp) = out_md {
+                std::fs::write(&mp, render_ppi_dock_markdown(&rep)).map_err(|e| e.to_string())?;
+            }
+            if let Some(jp) = out_json {
+                let s = serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?;
+                std::fs::write(&jp, s).map_err(|e| e.to_string())?;
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("{}", render_ppi_dock_markdown(&rep));
+            }
+        }
+        Commands::MdAnalyze {
+            pdb,
+            dcd,
+            xtc,
+            run_local_md,
+            hbond_cutoff,
+            out_svg,
+            out_md,
+            out_json,
+            out_rmsf_pdb,
+            json,
+        } => {
+            let raw = std::fs::read_to_string(&pdb).map_err(|e| e.to_string())?;
+            let id = pdb.file_stem().and_then(|s| s.to_str()).unwrap_or("traj");
+            let mut mol = parse_structure_auto(id, &raw).map_err(|e| e.to_string())?;
+            if let Some(dp) = dcd {
+                let bytes = std::fs::read(&dp).map_err(|e| e.to_string())?;
+                load_dcd_frames(&mut mol, &bytes).map_err(|e| e.to_string())?;
+            } else if let Some(xp) = xtc {
+                let bytes = std::fs::read(&xp).map_err(|e| e.to_string())?;
+                craftbio_struct::load_xtc_frames(&mut mol, &bytes).map_err(|e| e.to_string())?;
+            } else if mol.frames.is_empty()
+                && let Some(steps) = run_local_md
+            {
+                let _ = run_local_langevin_md(&mut mol, &[], steps, (steps / 20).max(1), 300.0, 1.5, 42)?;
+            }
+            let rep = analyze_md_trajectory(&mol, hbond_cutoff)?;
+            if let Some(sp) = out_svg {
+                std::fs::write(&sp, render_md_analytics_svg(&rep)).map_err(|e| e.to_string())?;
+            }
+            if let Some(mp) = out_md {
+                std::fs::write(&mp, render_md_analytics_markdown(&rep))
+                    .map_err(|e| e.to_string())?;
+            }
+            if let Some(jp) = out_json {
+                let s = serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?;
+                std::fs::write(&jp, s).map_err(|e| e.to_string())?;
+            }
+            if let Some(rp) = out_rmsf_pdb {
+                apply_rmsf_to_bfactors(&mut mol, &rep);
+                std::fs::write(&rp, write_pdb(&mol)).map_err(|e| e.to_string())?;
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("{}", render_md_analytics_markdown(&rep));
+            }
+        }
+        Commands::DesignSeq {
+            pdb,
+            chains,
+            fixed_positions,
+            num_seqs,
+            temp,
+            omit_aas,
+            seed,
+            ligand_mpnn,
+            out_dir,
+            out_md,
+            json,
+        } => {
+            let design_chains: Vec<char> = chains
+                .split(',')
+                .filter_map(|t| t.trim().chars().next())
+                .collect();
+            let fixed: Vec<String> = fixed_positions.map_or_else(Vec::new, |s| {
+                s.split(',')
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(String::from)
+                    .collect()
+            });
+            let cfg = MpnnRunConfig {
+                input_pdb: pdb,
+                design_chains,
+                fixed_positions: fixed,
+                num_seqs,
+                sampling_temp: temp,
+                omit_aas,
+                seed,
+                out_dir,
+                use_ligand_mpnn: ligand_mpnn,
+            };
+            let rep = run_proteinmpnn_design(&cfg)?;
+            if let Some(mp) = out_md {
+                std::fs::write(&mp, render_mpnn_markdown(&rep)).map_err(|e| e.to_string())?;
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("{}", render_mpnn_markdown(&rep));
+            }
+        }
+        Commands::MsaCoverage {
+            msa,
+            out_svg,
+            out_json,
+            json,
+        } => {
+            let text = std::fs::read_to_string(&msa).map_err(|e| e.to_string())?;
+            let rep = analyze_msa_coverage(&text)?;
+            if let Some(sp) = out_svg {
+                std::fs::write(&sp, render_msa_coverage_svg(&rep)).map_err(|e| e.to_string())?;
+            }
+            if let Some(jp) = out_json {
+                let s = serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?;
+                std::fs::write(&jp, s).map_err(|e| e.to_string())?;
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?
+                );
+            } else {
+                let _tc = probe_denovo_toolchain();
+                println!(
+                    "MSA Coverage '{}': len={}, seqs={}, Neff(80%)={:.1}, mean_depth={:.1} (min={}, max={}, low<30={}) — {}",
+                    rep.query_name,
+                    rep.query_length,
+                    rep.total_sequences,
+                    rep.neff_80,
+                    rep.mean_depth,
+                    rep.min_depth,
+                    rep.max_depth,
+                    rep.low_coverage_positions,
+                    rep.verdict
                 );
             }
         }

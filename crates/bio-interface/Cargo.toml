@@ -10,4 +10,8 @@ workspace = true
 
 [dependencies]
 bio-core = { path = "../bio-core" }
+craftbio-report.workspace = true
+craftbio-struct.workspace = true
+rayon.workspace = true
 serde.workspace = true
+serde_json.workspace = true

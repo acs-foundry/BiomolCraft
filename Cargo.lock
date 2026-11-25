@@ -176,7 +176,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "bio-adc"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -184,7 +184,7 @@ dependencies = [
 
 [[package]]
 name = "bio-core"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "rayon",
  "serde",
@@ -193,7 +193,7 @@ dependencies = [
 
 [[package]]
 name = "bio-develop"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "bio-core",
  "rayon",
@@ -203,7 +203,7 @@ dependencies = [
 
 [[package]]
 name = "bio-engine"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "bio-adc",
  "bio-develop",
@@ -217,24 +217,31 @@ dependencies = [
 
 [[package]]
 name = "bio-interface"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "bio-core",
+ "craftbio-report",
+ "craftbio-struct",
+ "rayon",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "biomol-enzyme"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
+ "craftbio-report",
  "craftbio-scene",
  "craftbio-struct",
+ "rayon",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "biomol-model"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "craftbio-scene",
  "craftbio-struct",
@@ -244,7 +251,7 @@ dependencies = [
 
 [[package]]
 name = "biomol-modules"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "bio-adc",
  "bio-core",
@@ -264,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "biomol-physics"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "craftbio-report",
  "craftbio-scene",
@@ -277,7 +284,7 @@ dependencies = [
 
 [[package]]
 name = "biomol-rna"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "craftbio-report",
  "craftbio-struct",
@@ -287,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "biomol-script"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
  "biomol-enzyme",
  "biomol-model",
@@ -305,8 +312,9 @@ dependencies = [
 
 [[package]]
 name = "biomolcraft"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
+ "bio-interface",
  "biomol-enzyme",
  "biomol-model",
  "biomol-modules",
@@ -325,8 +333,9 @@ dependencies = [
 
 [[package]]
 name = "biomolcraft-cli"
-version = "1.2.0"
+version = "1.3.0"
 dependencies = [
+ "bio-interface",
  "biomol-enzyme",
  "biomol-model",
  "biomol-modules",
@@ -3710,7 +3719,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "1.2.0"
+version = "1.3.0"
 
 [[package]]
 name = "yoke"

@@ -11,6 +11,9 @@ description = "Enzymes & Protein Engineering Module for BiomolCraft: Catalytic T
 workspace = true
 
 [dependencies]
+craftbio-report.workspace = true
 craftbio-scene.workspace = true
 craftbio-struct.workspace = true
+rayon.workspace = true
 serde.workspace = true
+serde_json.workspace = true
