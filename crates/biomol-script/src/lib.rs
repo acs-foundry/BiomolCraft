@@ -22,9 +22,10 @@ use biomol_model::{
     swapna_nucleotide_3d, tug_atom_with_sculpting,
 };
 use biomol_modules::{
-    run_adc_module, run_antibody_module, run_cryoem_molmap_module, run_cryoem_volume_module,
+    ProteinDesignGoal, ProteinDesignRequest, ProteinDesignStrategy, run_adc_module,
+    run_antibody_module, run_cryoem_molmap_module, run_cryoem_volume_module,
     run_denovo_cofold_module, run_enzyme_module, run_ncrna_module, run_physics_anm_module,
-    run_physics_gbsa_module,
+    run_physics_gbsa_module, run_protein_design_module,
 };
 use biomol_physics::run_local_langevin_md;
 use biomol_rna::{analyze_ncrna_mrna, find_rna_preset, render_rna_markdown};
@@ -1185,7 +1186,10 @@ impl BiomolSession {
             "bfactor" | "b" => {
                 let (lo, hi) = self.active_molecule().map_or((10.0, 80.0), |mol| {
                     let info = inspect_structure_info(mol);
-                    (info.bfactor_min, info.bfactor_max.max(info.bfactor_min + 10.0))
+                    (
+                        info.bfactor_min,
+                        info.bfactor_max.max(info.bfactor_min + 10.0),
+                    )
                 });
                 ColorKeyLegend {
                     title: "X-Ray B-Factor (A^2)".to_string(),
@@ -1244,9 +1248,14 @@ impl BiomolSession {
         if cnt == 0 {
             return format!("Residue {chain}:{res_seq} not found.");
         }
-        let center = [sum[0] / cnt as f64, sum[1] / cnt as f64, sum[2] / cnt as f64];
+        let center = [
+            sum[0] / cnt as f64,
+            sum[1] / cnt as f64,
+            sum[2] / cnt as f64,
+        ];
         self.render_opts.selected_atoms = mask.clone();
-        self.named_selections.insert("sele".to_string(), mask.clone());
+        self.named_selections
+            .insert("sele".to_string(), mask.clone());
         self.named_selections.insert("sel".to_string(), mask);
         self.camera.focus_on_bounds(center, 11.0);
         self.sync_active_render_opts();
@@ -1767,8 +1776,15 @@ impl BiomolSession {
                 .map_err(|e| ScriptError::Command(e.to_string()))?;
             (trimmed.to_string(), m)
         } else if self.render_opts.selected_atoms.iter().any(|&b| b) {
-            ("selection".to_string(), self.render_opts.selected_atoms.clone())
-        } else if mol.atoms.iter().any(|a| a.res_class == ResidueClass::Ligand) {
+            (
+                "selection".to_string(),
+                self.render_opts.selected_atoms.clone(),
+            )
+        } else if mol
+            .atoms
+            .iter()
+            .any(|a| a.res_class == ResidueClass::Ligand)
+        {
             let m: Vec<bool> = mol
                 .atoms
                 .iter()
@@ -1823,14 +1839,16 @@ impl BiomolSession {
             let low = tok.to_ascii_lowercase();
             if low == "intermodel" {
                 if let Some(v) = raw.get(i + 1) {
-                    inter_model = matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "on" | "yes");
+                    inter_model =
+                        matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "on" | "yes");
                     inter_explicit = true;
                     i += 2;
                     continue;
                 }
             } else if low == "intramodel" {
                 if let Some(v) = raw.get(i + 1) {
-                    intra_model = matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "on" | "yes");
+                    intra_model =
+                        matches!(v.to_ascii_lowercase().as_str(), "true" | "1" | "on" | "yes");
                     i += 2;
                     continue;
                 }
@@ -1899,7 +1917,15 @@ impl BiomolSession {
     fn resolve_interaction_targets(
         &self,
         q: &InteractionQuery,
-    ) -> Result<(Biomolecule, Option<Vec<bool>>, Option<Biomolecule>, Option<Vec<bool>>), ScriptError> {
+    ) -> Result<
+        (
+            Biomolecule,
+            Option<Vec<bool>>,
+            Option<Biomolecule>,
+            Option<Vec<bool>>,
+        ),
+        ScriptError,
+    > {
         let mol_a = if let Some(mid) = q.model_a {
             self.models
                 .iter()
@@ -2409,7 +2435,9 @@ impl BiomolSession {
             "transparency" | "opacity" => {
                 let val_tok = rest.split_whitespace().next().unwrap_or("");
                 let raw: f32 = val_tok.parse().map_err(|_| {
-                    ScriptError::Command("usage: transparency <0..100> (e.g. transparency 60)".to_string())
+                    ScriptError::Command(
+                        "usage: transparency <0..100> (e.g. transparency 60)".to_string(),
+                    )
                 })?;
                 let alpha = if cmd == "opacity" {
                     if raw > 1.0 {
@@ -2860,8 +2888,7 @@ impl BiomolSession {
                 self.dirty_geometry = true;
                 Ok(format!(
                     "Cloned #{} into #{new_id} '{new_name}' (active model remains #{}).",
-                    self.models[src_idx].model_id,
-                    self.models[self.active_model_idx].model_id
+                    self.models[src_idx].model_id, self.models[self.active_model_idx].model_id
                 ))
             }
             "rotamers" => {
@@ -2938,17 +2965,16 @@ impl BiomolSession {
                 }
 
                 // Support both 0-based `rotamer_idx` AND ChimeraX 1-based `criteria N`
-                let explicit_rot: Option<usize> = if toks.len() >= 4
-                    && toks[2].eq_ignore_ascii_case("criteria")
-                {
-                    toks[3].parse::<usize>().ok().map(|n| n.saturating_sub(1))
-                } else if let Some(&rot_s) = toks.get(2)
-                    && let Ok(idx) = rot_s.parse::<usize>()
-                {
-                    Some(idx)
-                } else {
-                    None
-                };
+                let explicit_rot: Option<usize> =
+                    if toks.len() >= 4 && toks[2].eq_ignore_ascii_case("criteria") {
+                        toks[3].parse::<usize>().ok().map(|n| n.saturating_sub(1))
+                    } else if let Some(&rot_s) = toks.get(2)
+                        && let Ok(idx) = rot_s.parse::<usize>()
+                    {
+                        Some(idx)
+                    } else {
+                        None
+                    };
 
                 self.push_undo_snapshot();
                 let mol = self
@@ -3111,6 +3137,17 @@ impl BiomolSession {
                         run_ncrna_module(&mol).map_err(ScriptError::Command)?.0
                     }
                     "enzymes" | "enzyme" => run_enzyme_module(&mol),
+                    "protein-design" | "protein_design" => {
+                        let req = ProteinDesignRequest {
+                            campaign_id: format!("{}_protein_design", mol.id),
+                            goal: ProteinDesignGoal::General,
+                            strategy: ProteinDesignStrategy::Redesign,
+                            ..ProteinDesignRequest::default()
+                        };
+                        run_protein_design_module(&mol, &req)
+                            .map_err(ScriptError::Command)?
+                            .0
+                    }
                     "adc" => {
                         run_adc_module(&mol, "ggfg", "dxd", 8.0, false)
                             .map_err(ScriptError::Command)?
@@ -3118,7 +3155,7 @@ impl BiomolSession {
                     }
                     other => {
                         return Err(ScriptError::Command(format!(
-                            "unknown module '{other}' (use antibodies|ncrna|enzymes|adc)"
+                            "unknown module '{other}' (use antibodies|ncrna|enzymes|protein-design|adc)"
                         )));
                     }
                 };
@@ -5299,7 +5336,9 @@ $$$$
         assert!(mut_msg.contains("χ2="));
 
         // Cross-model clash/contact check (#1 mutant vs #2 wildtype)
-        let inter = sess.execute_dsl("contacts #1 resi 316 restrict #2 ligand intermodel true intramodel false")?;
+        let inter = sess.execute_dsl(
+            "contacts #1 resi 316 restrict #2 ligand intermodel true intramodel false",
+        )?;
         assert!(inter.contains("interModel=true"));
 
         // TRAB1: Ramachandran audit

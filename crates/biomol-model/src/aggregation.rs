@@ -331,8 +331,16 @@ pub fn analyze_aggregation_3d(mol: &Biomolecule, dynamic_mode: bool) -> Aggregat
         residue_scores,
         patches,
         avg_score,
-        max_score: if max_score.is_finite() { max_score } else { 0.0 },
-        min_score: if min_score.is_finite() { min_score } else { 0.0 },
+        max_score: if max_score.is_finite() {
+            max_score
+        } else {
+            0.0
+        },
+        min_score: if min_score.is_finite() {
+            min_score
+        } else {
+            0.0
+        },
         total_positive_score: (total_pos * 100.0).round() / 100.0,
         hotspot_count,
     }

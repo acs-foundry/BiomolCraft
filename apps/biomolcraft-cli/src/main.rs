@@ -8,23 +8,26 @@ mod mcp;
 use std::path::{Path, PathBuf};
 
 use bio_interface::{
-    MpnnRunConfig, PpiDockConfig, analyze_msa_coverage, probe_denovo_toolchain,
-    render_mpnn_markdown, render_msa_coverage_svg, render_ppi_dock_markdown, run_ppi_docking,
-    run_proteinmpnn_design, write_ppi_dock_multimodel_pdb,
+    MpnnRunConfig, MpnnRunReport, PpiDockConfig, analyze_msa_coverage, probe_denovo_toolchain,
+    render_mpnn_markdown, render_msa_coverage_svg, render_ppi_dock_markdown,
+    resolve_proteindesign_python, run_ppi_docking, run_proteinmpnn_design,
+    write_ppi_dock_multimodel_pdb,
 };
 use biomol_enzyme::{
     DdgBackend, analyze_enzyme_engineering, evaluate_ddg_fold_point, render_dms_csv,
-    render_dms_heatmap_svg, render_dms_markdown, render_enzyme_markdown,
-    run_dms_scan_with_backend,
+    render_dms_heatmap_svg, render_dms_markdown, render_enzyme_markdown, run_dms_scan_with_backend,
 };
 use biomol_model::{
     audit_structure_prep, build_de_novo_peptide_3d, build_de_novo_rna_helix_3d, minimize_local_mm,
     mutate_and_repack_best_rotamer, mutate_residue_3d, swapna_nucleotide_3d,
 };
 use biomol_modules::{
-    discover_installed_plugins, run_adc_module, run_antibody_module, run_cryoem_molmap_module,
-    run_cryoem_volume_module, run_denovo_cofold_module, run_enzyme_engineering_module,
-    run_enzyme_module, run_ncrna_module, run_physics_anm_module, run_physics_gbsa_module,
+    ProteinDesignGoal, ProteinDesignRequest, ProteinDesignStrategy, discover_installed_plugins,
+    protein_design_transfers, render_protein_design_markdown, render_transfer_fasta,
+    run_adc_module, run_antibody_module, run_cryoem_molmap_module, run_cryoem_volume_module,
+    run_denovo_cofold_module, run_enzyme_engineering_module, run_enzyme_module, run_ncrna_module,
+    run_physics_anm_module, run_physics_gbsa_module, run_protein_design_module,
+    write_protein_design_bundle,
 };
 use biomol_physics::{
     OpenMmBiomolConfig, analyze_md_trajectory, apply_rmsf_to_bfactors, check_openmm_biomol_env,
@@ -672,11 +675,18 @@ enum Commands {
         pdb: PathBuf,
         #[arg(long, default_value_t = 'A')]
         chain: char,
-        #[arg(long, help = "Optional single point mutation (e.g. I16E or F55A); omit for full 20×L DMS")]
+        #[arg(
+            long,
+            help = "Optional single point mutation (e.g. I16E or F55A); omit for full 20×L DMS"
+        )]
         mutation: Option<String>,
         #[arg(long, help = "Optional residue range for DMS (e.g. 53-68)")]
         range: Option<String>,
-        #[arg(long, default_value = "auto", help = "auto | rust | thermompnn | esm2 | foldx")]
+        #[arg(
+            long,
+            default_value = "auto",
+            help = "auto | rust | thermompnn | esm2 | foldx"
+        )]
         backend: String,
         #[arg(long)]
         out_json: Option<PathBuf>,
@@ -695,13 +705,25 @@ enum Commands {
         receptor: PathBuf,
         #[arg(long)]
         ligand: PathBuf,
-        #[arg(long, help = "Comma-separated receptor chains (default: all protein chains)")]
+        #[arg(
+            long,
+            help = "Comma-separated receptor chains (default: all protein chains)"
+        )]
         receptor_chains: Option<String>,
-        #[arg(long, help = "Comma-separated ligand chains (default: all protein chains)")]
+        #[arg(
+            long,
+            help = "Comma-separated ligand chains (default: all protein chains)"
+        )]
         ligand_chains: Option<String>,
-        #[arg(long, help = "Comma-separated receptor hotspot residue numbers (e.g. 1007,1008,1012)")]
+        #[arg(
+            long,
+            help = "Comma-separated receptor hotspot residue numbers (e.g. 1007,1008,1012)"
+        )]
         receptor_hotspots: Option<String>,
-        #[arg(long, help = "Comma-separated ligand hotspot residue numbers (e.g. 4,7)")]
+        #[arg(
+            long,
+            help = "Comma-separated ligand hotspot residue numbers (e.g. 4,7)"
+        )]
         ligand_hotspots: Option<String>,
         #[arg(long, default_value_t = 72)]
         rotations: usize,
@@ -726,7 +748,10 @@ enum Commands {
         dcd: Option<PathBuf>,
         #[arg(long, help = "Optional GROMACS .xtc trajectory")]
         xtc: Option<PathBuf>,
-        #[arg(long, help = "If structure has 0 frames, run pure-Rust Langevin MD for N steps first")]
+        #[arg(
+            long,
+            help = "If structure has 0 frames, run pure-Rust Langevin MD for N steps first"
+        )]
         run_local_md: Option<usize>,
         #[arg(long, default_value_t = 3.5)]
         hbond_cutoff: f64,
@@ -736,7 +761,10 @@ enum Commands {
         out_md: Option<PathBuf>,
         #[arg(long)]
         out_json: Option<PathBuf>,
-        #[arg(long, help = "Write PDB with per-residue RMSF (Å) mapped onto B-factors")]
+        #[arg(
+            long,
+            help = "Write PDB with per-residue RMSF (Å) mapped onto B-factors"
+        )]
         out_rmsf_pdb: Option<PathBuf>,
         #[arg(long)]
         json: bool,
@@ -745,9 +773,16 @@ enum Commands {
     DesignSeq {
         #[arg(long)]
         pdb: PathBuf,
-        #[arg(long, default_value = "A", help = "Comma-separated chains to design (e.g. B)")]
+        #[arg(
+            long,
+            default_value = "A",
+            help = "Comma-separated chains to design (e.g. B)"
+        )]
         chains: String,
-        #[arg(long, help = "Comma-separated fixed residue positions (e.g. B:55,B:58)")]
+        #[arg(
+            long,
+            help = "Comma-separated fixed residue positions (e.g. B:55,B:58)"
+        )]
         fixed_positions: Option<String>,
         #[arg(long, default_value_t = 8)]
         num_seqs: usize,
@@ -763,6 +798,47 @@ enum Commands {
         out_dir: PathBuf,
         #[arg(long)]
         out_md: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Unified Protein Design module: offline DBTL campaign plan plus optional local ProteinMPNN sequence generation and GeneCraft transfer bundle.
+    ProteinDesign {
+        #[arg(long)]
+        pdb: PathBuf,
+        #[arg(
+            long,
+            default_value = "general",
+            help = "binder | enzyme | antibody | general"
+        )]
+        goal: String,
+        #[arg(long, default_value = "redesign", help = "redesign | de_novo")]
+        strategy: String,
+        #[arg(long, default_value = "A", help = "Comma-separated target chains")]
+        chains: String,
+        #[arg(long, help = "Comma-separated design hotspots (e.g. A55,B:61)")]
+        hotspots: Option<String>,
+        #[arg(long, help = "Comma-separated fixed positions (e.g. A:55,B:58)")]
+        fixed_positions: Option<String>,
+        #[arg(long, default_value_t = 8)]
+        num_seqs: usize,
+        #[arg(long, default_value_t = 0.1)]
+        temp: f64,
+        #[arg(long, default_value = "C")]
+        omit_aas: String,
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+        #[arg(
+            long,
+            help = "Reuse an existing design-seq --json report instead of launching the runtime"
+        )]
+        report_json: Option<PathBuf>,
+        #[arg(long, default_value = "./protein_design_out")]
+        out_dir: PathBuf,
+        #[arg(
+            long,
+            help = "Push the first candidate to a live GeneCraft peer as Craft Link record <FASTA>"
+        )]
+        push_genecraft: bool,
         #[arg(long)]
         json: bool,
     },
@@ -2506,14 +2582,17 @@ fn run() -> Result<(), String> {
                     .chars()
                     .last()
                     .filter(char::is_ascii_alphabetic)
-                    .ok_or_else(|| format!("invalid mutation spec '{mut_spec}' (expected e.g. I16E)"))?;
+                    .ok_or_else(|| {
+                        format!("invalid mutation spec '{mut_spec}' (expected e.g. I16E)")
+                    })?;
                 let digits: String = s.chars().filter(char::is_ascii_digit).collect();
                 let res_seq: i32 = digits
                     .parse()
                     .map_err(|_| format!("could not parse residue number from '{mut_spec}'"))?;
-                let pt = evaluate_ddg_fold_point(&mol, chain, res_seq, mut_aa).ok_or_else(|| {
-                    format!("residue {chain}:{res_seq} not found in '{}'", pdb.display())
-                })?;
+                let pt =
+                    evaluate_ddg_fold_point(&mol, chain, res_seq, mut_aa).ok_or_else(|| {
+                        format!("residue {chain}:{res_seq} not found in '{}'", pdb.display())
+                    })?;
                 if let Some(jp) = out_json {
                     let s = serde_json::to_string_pretty(&pt).map_err(|e| e.to_string())?;
                     std::fs::write(&jp, s).map_err(|e| e.to_string())?;
@@ -2670,7 +2749,15 @@ fn run() -> Result<(), String> {
             } else if mol.frames.is_empty()
                 && let Some(steps) = run_local_md
             {
-                let _ = run_local_langevin_md(&mut mol, &[], steps, (steps / 20).max(1), 300.0, 1.5, 42)?;
+                let _ = run_local_langevin_md(
+                    &mut mol,
+                    &[],
+                    steps,
+                    (steps / 20).max(1),
+                    300.0,
+                    1.5,
+                    42,
+                )?;
             }
             let rep = analyze_md_trajectory(&mol, hbond_cutoff)?;
             if let Some(sp) = out_svg {
@@ -2743,6 +2830,140 @@ fn run() -> Result<(), String> {
                 );
             } else {
                 println!("{}", render_mpnn_markdown(&rep));
+            }
+        }
+        Commands::ProteinDesign {
+            pdb,
+            goal,
+            strategy,
+            chains,
+            hotspots,
+            fixed_positions,
+            num_seqs,
+            temp,
+            omit_aas,
+            seed,
+            report_json,
+            out_dir,
+            push_genecraft,
+            json,
+        } => {
+            let raw = std::fs::read_to_string(&pdb).map_err(|e| e.to_string())?;
+            let id = pdb
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("protein_design");
+            let mol = parse_structure_auto(id, &raw).map_err(|e| e.to_string())?;
+            let goal = ProteinDesignGoal::from_str_lossy(&goal)
+                .ok_or_else(|| format!("unknown protein design goal '{goal}'"))?;
+            let strategy = ProteinDesignStrategy::from_str_lossy(&strategy)
+                .ok_or_else(|| format!("unknown protein design strategy '{strategy}'"))?;
+            let chain_vec: Vec<char> = chains
+                .split(',')
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .filter_map(|t| t.chars().next())
+                .collect();
+            let split = |raw: Option<String>| -> Vec<String> {
+                raw.unwrap_or_default()
+                    .split([',', ' ', ';'])
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            };
+            let hotspots = split(hotspots);
+            let fixed = split(fixed_positions);
+            let req = ProteinDesignRequest {
+                campaign_id: format!("{}_{}", id, goal.as_str()),
+                goal,
+                strategy,
+                chains: chain_vec,
+                hotspots,
+                fixed_positions: fixed.clone(),
+                num_seqs,
+                sampling_temp: temp,
+                omit_aas,
+                seed,
+            };
+            let (_, campaign) = run_protein_design_module(&mol, &req)?;
+
+            let report: Option<MpnnRunReport> = if let Some(path) = report_json {
+                let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                Some(
+                    serde_json::from_str::<MpnnRunReport>(&text)
+                        .map_err(|e| format!("invalid design-seq report: {e}"))?,
+                )
+            } else if resolve_proteindesign_python().is_some() {
+                let cfg = MpnnRunConfig {
+                    input_pdb: pdb.clone(),
+                    design_chains: req.chains.clone(),
+                    fixed_positions: fixed,
+                    num_seqs: req.num_seqs,
+                    sampling_temp: req.sampling_temp,
+                    omit_aas: req.omit_aas.clone(),
+                    seed: req.seed,
+                    out_dir: out_dir.join("mpnn"),
+                    use_ligand_mpnn: false,
+                };
+                Some(run_proteinmpnn_design(&cfg)?)
+            } else {
+                None
+            };
+
+            let bundle = write_protein_design_bundle(&out_dir, &campaign, report.as_ref())?;
+            if push_genecraft {
+                let transfers = match report.as_ref() {
+                    Some(rep) => protein_design_transfers(&campaign, rep)?,
+                    None => Vec::new(),
+                };
+                match transfers.first() {
+                    None => println!(
+                        "No candidate to push: provide --report-json or a local ProteinDesign runtime."
+                    ),
+                    Some(transfer) => {
+                        let peers = discover_craft_instances(None, Some("genecraft"))
+                            .map_err(|e| e.to_string())?;
+                        match peers.first() {
+                            None => {
+                                println!("No live GeneCraft peer found; bundle staged locally.")
+                            }
+                            Some(peer) => {
+                                let command = format!("record {}", render_transfer_fasta(transfer));
+                                let rep =
+                                    send_dsl_via_craft_link(peer, "biomolcraft-cli", &command)
+                                        .map_err(|e| e.to_string())?;
+                                println!("Pushed candidate to GeneCraft: {rep}");
+                            }
+                        }
+                    }
+                }
+            }
+            if json {
+                let transfer_paths: Vec<String> = bundle
+                    .transfers
+                    .iter()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .collect();
+                let output = serde_json::json!({
+                    "campaign": campaign,
+                    "bundle": {
+                        "campaign_json": bundle.campaign_json.to_string_lossy(),
+                        "campaign_md": bundle.campaign_md.to_string_lossy(),
+                        "fasta": bundle.fasta.map(|p| p.to_string_lossy().to_string()),
+                        "transfers": transfer_paths,
+                    }
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&output).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("{}", render_protein_design_markdown(&campaign));
+                println!(
+                    "Bundle: {}",
+                    bundle.campaign_json.parent().unwrap_or(&out_dir).display()
+                );
             }
         }
         Commands::MsaCoverage {

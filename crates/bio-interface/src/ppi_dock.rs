@@ -157,18 +157,13 @@ impl SpatialGrid {
     }
 }
 
-fn extract_dock_atoms(
-    mol: &Biomolecule,
-    chains: &[char],
-    hotspots: &[i32],
-) -> Vec<DockAtom> {
+fn extract_dock_atoms(mol: &Biomolecule, chains: &[char], hotspots: &[i32]) -> Vec<DockAtom> {
     let sasa = compute_sasa(&mol.atoms, 1.4, 16);
     mol.atoms
         .iter()
         .enumerate()
         .filter(|(_, a)| {
-            a.res_class == ResidueClass::Protein
-                && (chains.is_empty() || chains.contains(&a.chain))
+            a.res_class == ResidueClass::Protein && (chains.is_empty() || chains.contains(&a.chain))
         })
         .map(|(i, a)| {
             let is_surface = sasa.get(i).copied().unwrap_or(0.0) > 1.5;
@@ -310,11 +305,7 @@ fn sample_so3_rotations(count: usize) -> Vec<[f64; 3]> {
 }
 
 /// Sample anchor positions around the receptor surface (either around hotspot centroid or blind Fibonacci shell).
-fn sample_receptor_anchors(
-    rec: &[DockAtom],
-    lig_radius: f64,
-    num_anchors: usize,
-) -> Vec<[f64; 3]> {
+fn sample_receptor_anchors(rec: &[DockAtom], lig_radius: f64, num_anchors: usize) -> Vec<[f64; 3]> {
     let rec_cen = centroid_of(rec);
     let hotspots: Vec<&DockAtom> = rec.iter().filter(|a| a.is_hotspot).collect();
 
@@ -548,17 +539,16 @@ pub fn run_ppi_docking(
             .collect();
         let mut merged = false;
         for cl in &mut clusters {
-            let sq: f64 = cl
-                .3
-                .iter()
-                .zip(&ca_pts)
-                .map(|(a, b)| {
-                    let dx = a[0] - b[0];
-                    let dy = a[1] - b[1];
-                    let dz = a[2] - b[2];
-                    dx * dx + dy * dy + dz * dz
-                })
-                .sum();
+            let sq: f64 =
+                cl.3.iter()
+                    .zip(&ca_pts)
+                    .map(|(a, b)| {
+                        let dx = a[0] - b[0];
+                        let dy = a[1] - b[1];
+                        let dz = a[2] - b[2];
+                        dx * dx + dy * dy + dz * dz
+                    })
+                    .sum();
             let rmsd = (sq / (ca_pts.len().max(1) as f64)).sqrt();
             if rmsd < cfg.cluster_rmsd_a {
                 cl.4 += 1;

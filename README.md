@@ -13,6 +13,7 @@
   - **ncRNA, mRNA, siRNA & Riboswitches (`biomol-rna`):** Deterministic Zuker-style MFE 2D RNA folding over an in-house stacking model (not the Turner-2004 parameter set; the kcal/mol values are an internal scale and are not comparable with RNAfold), G-quadruplex & TLR7/8/`m1Ψ` audit, LNP molar calculator, 2D SVG base-pair arc diagrams, and 2D↔3D crystal concordance.
   - **Enzymes & Protein Engineering (`biomol-enzyme`):** Catalytic triads/dyads, metal/cofactor coordination spheres, ray-marched **3D translucent substrate access tunnels**, thermostabilizing disulfide bridge design, and `ΔΔG_fold`.
   - **ADCs & Biologics PK/TMDD (`bio-adc` / `bio-engine`):** 3D solvent-accessible surface conjugation site mapping + live `AdmetCraft` payload audit + 84-day Minimal-PBPK/FcRn/TMDD simulation.
+  - **Unified Protein Design (`biomol-modules::protein_design`):** Offline DBTL campaign planner for enzymes, antibodies, binders and other proteins; stages redesign/de novo routes, reuses the local ProteinMPNN bridge when available, emits canonical-residue FASTA plus `biomolcraft.protein-design-transfer.v1` records for Craft Link handoff, and states prediction/error limits explicitly.
 - **Craft Link v1 Inter-App IPC (`storytold/craft-libs::craft-ipc`) & MCP (`craft-mcp-server`):** Live authenticated local Unix-socket scene & trajectory sync with `DockCraft`, `ChemCraft`, `AdmetCraft`, and ArtCraft apps + **11 hardened MCP tools** (including live PNG viewport rendering!).
 
 ## Quick Start
@@ -22,8 +23,17 @@ cargo build --release --workspace
 ./target/release/biomolcraft-cli anm --pdb 1N8Z.pdb --mode 1 --out-png 1n8z_anm.png
 ./target/release/biomolcraft-cli enzyme --pdb 1KE6.pdb --out-png 1ke6_tunnels.png
 ./target/release/biomolcraft-cli md --pdb 5JDS.pdb --engine openmm --platform CUDA
+./target/release/biomolcraft-cli protein-design --pdb design.pdb --goal enzyme --strategy redesign --chains A --hotspots A55,A57 --out-dir ./design_out --json
+# Reuse a local design-seq report and push the first candidate to GeneCraft:
+./target/release/biomolcraft-cli protein-design --pdb design.pdb --goal binder --strategy de_novo --chains A --report-json ./mpnn_report.json --push-genecraft
 ./target/release/biomolcraft
 ```
+
+The Protein Design module never downloads weights or launches wet-lab work. When no local
+`$CRAFT_DATA_DIR/envs/proteindesign` runtime is present, it writes the campaign plan and a README
+of commands; supply `--report-json` from `design-seq` to produce FASTA/transfer artifacts. The
+candidate FASTA contains canonical residues only and is a computational hypothesis, not a
+validated protein.
 
 ## License
 Dual-licensed under `MIT` or `Apache-2.0`.

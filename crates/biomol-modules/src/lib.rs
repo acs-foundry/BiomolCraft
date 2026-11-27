@@ -7,6 +7,16 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
+mod protein_design;
+
+pub use protein_design::{
+    CAMPAIGN_SCHEMA, ProteinDesignBundle, ProteinDesignCampaign, ProteinDesignGoal,
+    ProteinDesignRequest, ProteinDesignStage, ProteinDesignStrategy, ProteinDesignTransfer,
+    TRANSFER_SCHEMA, plan_protein_design_campaign, protein_design_transfer,
+    protein_design_transfers, render_protein_design_markdown, render_transfer_fasta,
+    run_protein_design_module, validate_protein_sequence, write_protein_design_bundle,
+};
+
 pub use bio_adc::BiologicsFormat;
 use bio_adc::{
     AdcDesignReport, AdcDesignRequest, BiologicsPkReport, BiologicsPkRequest, ConjugationStrategy,
@@ -48,6 +58,7 @@ pub enum ModuleId {
     AdcsBioconjugates,
     BiologicsPkTmdd,
     DeNovoCoFold,
+    ProteinDesign,
 }
 
 impl ModuleId {
@@ -60,6 +71,7 @@ impl ModuleId {
             Self::AdcsBioconjugates => "ADCs & Conjugation Sites",
             Self::BiologicsPkTmdd => "Biologics PK & TMDD",
             Self::DeNovoCoFold => "De Novo & Co-Fold Bridge",
+            Self::ProteinDesign => "Protein Design (DBTL)",
         }
     }
 
@@ -72,6 +84,7 @@ impl ModuleId {
             Self::AdcsBioconjugates => "adc",
             Self::BiologicsPkTmdd => "pk",
             Self::DeNovoCoFold => "denovo",
+            Self::ProteinDesign => "protein-design",
         }
     }
 }

@@ -15,12 +15,11 @@ use bio_interface::{
     render_ppi_dock_markdown, run_ppi_docking, write_ppi_dock_multimodel_pdb,
 };
 use biomol_enzyme::{AA20, DmsScanReport, render_dms_markdown, run_dms_scan_rust};
-use biomol_model::{
-    RamaRegion, RamaResidueKind, classify_ramachandran, tug_atom_with_sculpting,
-};
+use biomol_model::{RamaRegion, RamaResidueKind, classify_ramachandran, tug_atom_with_sculpting};
 use biomol_modules::{
-    ModuleId, discover_installed_plugins, run_adc_module, run_antibody_module, run_enzyme_module,
-    run_ncrna_module, run_pk_tmdd_module,
+    ModuleId, ProteinDesignGoal, ProteinDesignRequest, ProteinDesignStrategy,
+    discover_installed_plugins, run_adc_module, run_antibody_module, run_enzyme_module,
+    run_ncrna_module, run_pk_tmdd_module, run_protein_design_module, write_protein_design_bundle,
 };
 use biomol_physics::{
     MdTrajectoryAnalysis, OpenMmEnvStatus, analyze_md_trajectory, apply_rmsf_to_bfactors,
@@ -90,6 +89,7 @@ enum RightModuleTab {
     Enzymes,
     AdcPk,
     DeNovo,
+    ProteinDesign,
     SuitePlugins,
     Evidence,
 }
@@ -143,6 +143,13 @@ pub struct BiomolCraftApp {
     cryoem_sigma: f64,
     denovo_chain: String,
     denovo_hotspots: String,
+    protein_design_goal: String,
+    protein_design_strategy: String,
+    protein_design_chains: String,
+    protein_design_hotspots: String,
+    protein_design_out_dir: String,
+    protein_design_campaign: Option<biomol_modules::ProteinDesignCampaign>,
+    protein_design_status: String,
     live_peers_summary: String,
 
     // ViewDockX ligand path for "Dock Here in DockCraft"
@@ -261,6 +268,13 @@ impl BiomolCraftApp {
             cryoem_sigma: 1.5,
             denovo_chain: "C".to_string(),
             denovo_hotspots: "C558 C560 C573".to_string(),
+            protein_design_goal: "general".to_string(),
+            protein_design_strategy: "redesign".to_string(),
+            protein_design_chains: String::new(),
+            protein_design_hotspots: String::new(),
+            protein_design_out_dir: "./protein_design_out".to_string(),
+            protein_design_campaign: None,
+            protein_design_status: String::new(),
             live_peers_summary: "Click 'Scan Craft Link v1 Peers' to detect live CraftBio & ArtCraft apps.".to_string(),
             dock_ligand_input: String::new(),
             mut_chain: "B".to_string(),
@@ -803,6 +817,7 @@ impl eframe::App for BiomolCraftApp {
                         (RightModuleTab::NcRnaMrna, ModuleId::NcRnaMrna),
                         (RightModuleTab::Enzymes, ModuleId::EnzymesCatalysis),
                         (RightModuleTab::AdcPk, ModuleId::AdcsBioconjugates),
+                        (RightModuleTab::ProteinDesign, ModuleId::ProteinDesign),
                     ] {
                         if ui.button(id.label()).clicked() {
                             self.right_tab = tab;
@@ -1446,6 +1461,7 @@ impl eframe::App for BiomolCraftApp {
                     RightModuleTab::Enzymes => self.ui_enzyme_module(ui),
                     RightModuleTab::AdcPk => self.ui_adc_pk_module(ui),
                     RightModuleTab::DeNovo => self.ui_denovo_module(ui),
+                    RightModuleTab::ProteinDesign => self.ui_protein_design_module(ui),
                     RightModuleTab::SuitePlugins => self.ui_suite_plugins_module(ui),
                     RightModuleTab::Evidence => self.ui_evidence_panel(ui),
                 });
@@ -2116,7 +2132,9 @@ impl BiomolCraftApp {
             "Run full explicit/GBn2 GPU MD via `biomolcraft-cli md --engine openmm --pdb <file> --platform CUDA` and load the `.dcd` via `load_dcd` or Craft Link.",
         );
         ui.separator();
-        ui.strong("MD Trajectory Analytics (Kabsch RMSD · Per-Residue RMSF · Rg · H-Bond Occupancy)");
+        ui.strong(
+            "MD Trajectory Analytics (Kabsch RMSD · Per-Residue RMSF · Rg · H-Bond Occupancy)",
+        );
         ui.horizontal(|ui| {
             if ui.button("Analyze Loaded Trajectory").clicked()
                 && let Some(mol) = self.session.active_molecule()
@@ -2174,8 +2192,11 @@ impl BiomolCraftApp {
                 .iter()
                 .enumerate()
                 .map(|(i, fm)| {
-                    let x = rect.left() + 6.0 + (i as f32 / (nf - 1) as f32) * (rect.width() - 12.0);
-                    let y = rect.bottom() - 6.0 - ((fm.ca_rmsd_a as f32) / max_r) * (rect.height() - 16.0);
+                    let x =
+                        rect.left() + 6.0 + (i as f32 / (nf - 1) as f32) * (rect.width() - 12.0);
+                    let y = rect.bottom()
+                        - 6.0
+                        - ((fm.ca_rmsd_a as f32) / max_r) * (rect.height() - 16.0);
                     egui::pos2(x, y)
                 })
                 .collect();
@@ -2197,7 +2218,8 @@ impl BiomolCraftApp {
                 && !rep.frame_metrics.is_empty()
             {
                 let frac = ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
-                let idx = ((frac * (rep.frame_metrics.len().saturating_sub(1)) as f32).round()) as usize;
+                let idx =
+                    ((frac * (rep.frame_metrics.len().saturating_sub(1)) as f32).round()) as usize;
                 jump_frame = Some(idx);
             }
 
@@ -2225,7 +2247,11 @@ impl BiomolCraftApp {
             p2.text(
                 r2.left_top() + egui::vec2(6.0, 3.0),
                 egui::Align2::LEFT_TOP,
-                format!("RMSF(res) max {:.2} Å ({} peaks)", rep.max_rmsf_a, rep.flexible_peaks.len()),
+                format!(
+                    "RMSF(res) max {:.2} Å ({} peaks)",
+                    rep.max_rmsf_a,
+                    rep.flexible_peaks.len()
+                ),
                 egui::FontId::monospace(9.5),
                 egui::Color32::from_rgb(203, 213, 225),
             );
@@ -2391,7 +2417,9 @@ impl BiomolCraftApp {
         if let Some(ref rep) = self.dms_report {
             ui.small(format!(
                 "{} | {} muts | Antisym {:.2} kcal/mol",
-                rep.backend_used, rep.total_mutations_evaluated, rep.mean_antisymmetry_residual_kcal
+                rep.backend_used,
+                rep.total_mutations_evaluated,
+                rep.mean_antisymmetry_residual_kcal
             ));
             let cols = rep.sites.len().clamp(1, 64);
             let w_hm = ui.available_width().clamp(220.0, 340.0);
@@ -2421,7 +2449,10 @@ impl BiomolCraftApp {
                         )
                     };
                     let cr = egui::Rect::from_min_size(
-                        egui::pos2(rect.left() + (ci as f32) * cw, rect.top() + (ri as f32) * ch_px),
+                        egui::pos2(
+                            rect.left() + (ci as f32) * cw,
+                            rect.top() + (ri as f32) * ch_px,
+                        ),
                         egui::vec2(cw + 0.4, ch_px + 0.4),
                     );
                     painter.rect_filled(cr, 0.0, col);
@@ -2431,7 +2462,10 @@ impl BiomolCraftApp {
             ui.horizontal_wrapped(|ui| {
                 for m in rep.top_stabilizing.iter().take(8) {
                     if ui
-                        .small_button(format!("{} ({:+.2}±{:.1})", m.mutation_label, m.ddg_kcal_mol, m.uncertainty_kcal))
+                        .small_button(format!(
+                            "{} ({:+.2}±{:.1})",
+                            m.mutation_label, m.ddg_kcal_mol, m.uncertainty_kcal
+                        ))
                         .clicked()
                     {
                         focus_mut = Some((m.chain, m.res_seq, m.mut_aa));
@@ -2630,7 +2664,9 @@ impl BiomolCraftApp {
                     .hint_text("4,7"),
             );
         });
-        if ui.button("Run Pure-Rust PPI Docking onto Active Model").clicked()
+        if ui
+            .button("Run Pure-Rust PPI Docking onto Active Model")
+            .clicked()
             && let Some(rec) = self.session.active_molecule().cloned()
         {
             let p_str = self.ppi_partner_path.trim().to_string();
@@ -2683,6 +2719,124 @@ impl BiomolCraftApp {
                 "Best pose #1: Score {:.2} | ΔBSA {:.1} Å² | H-bonds {} | Clashes {} (saved to /tmp/biomolcraft_ppi_dock_poses.pdb)",
                 best.composite_score, best.interface_bsa_a2, best.hbond_count, best.steric_clash_count
             ));
+        }
+        ui.separator();
+        ui.monospace(&self.session.last_module_markdown);
+    }
+
+    fn ui_protein_design_module(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Protein Design (DBTL)");
+        ui.label(
+            "Offline campaign planner for enzymes, antibodies, binders and other proteins. \
+             It stages the computational cycle and exports transferable candidates; it does \
+             not claim folding, binding or catalytic success.",
+        );
+        egui::ComboBox::from_label("Goal")
+            .selected_text(self.protein_design_goal.clone())
+            .show_ui(ui, |ui| {
+                for goal in ["general", "enzyme", "antibody", "binder"] {
+                    ui.selectable_value(&mut self.protein_design_goal, goal.to_string(), goal);
+                }
+            });
+        egui::ComboBox::from_label("Strategy")
+            .selected_text(self.protein_design_strategy.clone())
+            .show_ui(ui, |ui| {
+                for strategy in ["redesign", "de_novo"] {
+                    ui.selectable_value(
+                        &mut self.protein_design_strategy,
+                        strategy.to_string(),
+                        strategy,
+                    );
+                }
+            });
+        ui.horizontal(|ui| {
+            ui.label("Chains:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.protein_design_chains)
+                    .desired_width(90.0)
+                    .hint_text("A,B (blank = all)"),
+            );
+        });
+        ui.horizontal(|ui| {
+            ui.label("Hotspots:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.protein_design_hotspots)
+                    .desired_width(f32::INFINITY)
+                    .hint_text("A55,A:61"),
+            );
+        });
+        ui.horizontal(|ui| {
+            ui.label("Out dir:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.protein_design_out_dir)
+                    .desired_width(f32::INFINITY),
+            );
+        });
+        if ui.button("Plan campaign & paint sites").clicked()
+            && let Some(mol) = self.session.active_molecule().cloned()
+        {
+            let goal = ProteinDesignGoal::from_str_lossy(&self.protein_design_goal)
+                .unwrap_or(ProteinDesignGoal::General);
+            let strategy = ProteinDesignStrategy::from_str_lossy(&self.protein_design_strategy)
+                .unwrap_or(ProteinDesignStrategy::Redesign);
+            let chains = self
+                .protein_design_chains
+                .split(',')
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .filter_map(|t| t.chars().next())
+                .collect();
+            let hotspots = self
+                .protein_design_hotspots
+                .split([',', ' ', ';'])
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+                .collect();
+            let req = ProteinDesignRequest {
+                campaign_id: format!("{}_{}", mol.id, goal.as_str()),
+                goal,
+                strategy,
+                chains,
+                hotspots,
+                ..ProteinDesignRequest::default()
+            };
+            match run_protein_design_module(&mol, &req) {
+                Ok((vis, campaign)) => {
+                    self.session.render_opts.residue_highlights = vis.residue_highlights;
+                    self.session.render_opts.sphere_overlays = vis.sphere_overlays;
+                    self.session.render_opts.line_overlays = vis.line_overlays;
+                    self.session.last_module_markdown = vis.summary_markdown;
+                    self.session.provenance.extend(vis.provenance);
+                    self.session.dirty_geometry = true;
+                    self.protein_design_campaign = Some(campaign);
+                    self.protein_design_status =
+                        "Campaign staged (no runtime launched).".to_string();
+                    self.sync_viewport_scene();
+                }
+                Err(e) => self.protein_design_status = format!("Planning failed: {e}"),
+            }
+        }
+        if ui.button("Write campaign bundle").clicked()
+            && let Some(campaign) = self.protein_design_campaign.as_ref()
+        {
+            let out = PathBuf::from(&self.protein_design_out_dir);
+            match write_protein_design_bundle(&out, campaign, None) {
+                Ok(bundle) => {
+                    self.protein_design_status = format!(
+                        "Wrote {}",
+                        bundle.campaign_json.parent().unwrap_or(&out).display()
+                    );
+                }
+                Err(e) => self.protein_design_status = format!("Bundle failed: {e}"),
+            }
+        }
+        if !self.protein_design_status.is_empty() {
+            ui.label(
+                egui::RichText::new(&self.protein_design_status)
+                    .small()
+                    .weak(),
+            );
         }
         ui.separator();
         ui.monospace(&self.session.last_module_markdown);
@@ -3143,7 +3297,8 @@ impl BiomolCraftApp {
                 None
             };
             for p in &rama.points {
-                let px = rect.left() + (((p.phi_deg + 180.0) / 360.0) as f32).clamp(0.0, 1.0) * side;
+                let px =
+                    rect.left() + (((p.phi_deg + 180.0) / 360.0) as f32).clamp(0.0, 1.0) * side;
                 let py = rect.top() + (((180.0 - p.psi_deg) / 360.0) as f32).clamp(0.0, 1.0) * side;
                 let center = egui::pos2(px, py);
                 let col = match p.region {
@@ -3151,7 +3306,11 @@ impl BiomolCraftApp {
                     RamaRegion::Allowed => egui::Color32::from_rgb(250, 204, 21),
                     RamaRegion::Outlier => egui::Color32::from_rgb(244, 63, 94),
                 };
-                let r = if p.region == RamaRegion::Outlier { 4.2 } else { 2.8 };
+                let r = if p.region == RamaRegion::Outlier {
+                    4.2
+                } else {
+                    2.8
+                };
                 if p.kind == RamaResidueKind::Proline {
                     painter.rect_filled(
                         egui::Rect::from_center_size(center, egui::vec2(r * 2.0, r * 2.0)),
@@ -3232,7 +3391,11 @@ impl BiomolCraftApp {
                     }
                 });
             if ui.small_button("Simulate").clicked() {
-                let dyn_flag = if self.agg_dynamic_mode { " dynamic" } else { "" };
+                let dyn_flag = if self.agg_dynamic_mode {
+                    " dynamic"
+                } else {
+                    ""
+                };
                 let cmd = format!(
                     "aggregation rescue {}:{} {}{dyn_flag}",
                     self.agg_rescue_chain, self.agg_rescue_res, self.agg_rescue_aa

@@ -168,10 +168,14 @@ pub fn probe_denovo_toolchain() -> ToolAvailability {
 
     let mut cuda_ready = false;
     let mut esm2_env = false;
-    let mut thermompnn_env = data_dir.join("models/thermompnn/thermoMPNN_default.pt").is_file();
+    let mut thermompnn_env = data_dir
+        .join("models/thermompnn/thermoMPNN_default.pt")
+        .is_file();
     let mut proteinmpnn_env = std::env::var("PROTEINMPNN_DIR").is_ok()
         || command_exists("protein_mpnn_run.py")
-        || data_dir.join("models/proteinmpnn/vanilla_model_weights/v_48_020.pt").is_file();
+        || data_dir
+            .join("models/proteinmpnn/vanilla_model_weights/v_48_020.pt")
+            .is_file();
     let mut boltz_or_chai = command_exists("boltz")
         || command_exists("chai-lab")
         || data_dir.join("envs/proteindesign/bin/boltz").is_file()
@@ -192,9 +196,18 @@ pub fn probe_denovo_toolchain() -> ToolAvailability {
             && out.status.success()
             && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
         {
-            cuda_ready = v.get("cuda").and_then(serde_json::Value::as_bool).unwrap_or(false);
-            esm2_env = v.get("esm").and_then(serde_json::Value::as_bool).unwrap_or(false);
-            if v.get("boltz").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+            cuda_ready = v
+                .get("cuda")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            esm2_env = v
+                .get("esm")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            if v.get("boltz")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+            {
                 boltz_or_chai = true;
             }
         }
@@ -206,7 +219,8 @@ pub fn probe_denovo_toolchain() -> ToolAvailability {
         }
     }
 
-    let note = if pd_py.is_some() && (proteinmpnn_env || thermompnn_env || esm2_env || boltz_or_chai)
+    let note = if pd_py.is_some()
+        && (proteinmpnn_env || thermompnn_env || esm2_env || boltz_or_chai)
     {
         format!(
             "Live CraftBio ProteinDesign GPU runtime detected (CUDA={cuda_ready}, ProteinMPNN={proteinmpnn_env}, ThermoMPNN={thermompnn_env}, ESM2={esm2_env}, Boltz/Chai={boltz_or_chai})."
@@ -351,7 +365,9 @@ pub fn run_proteinmpnn_design(cfg: &MpnnRunConfig) -> Result<MpnnRunReport, Stri
             .arg(cfg.fixed_positions.join(","));
     }
 
-    let out = cmd.output().map_err(|e| format!("failed to launch ProteinMPNN: {e}"))?;
+    let out = cmd
+        .output()
+        .map_err(|e| format!("failed to launch ProteinMPNN: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "ProteinMPNN exited with {:?}: {}",
@@ -494,8 +510,7 @@ pub fn analyze_msa_coverage(msa_text: &str) -> Result<MsaCoverageReport, String>
 
     let min_depth = depth.iter().copied().min().unwrap_or(0);
     let max_depth = depth.iter().copied().max().unwrap_or(0);
-    let mean_depth =
-        ((depth.iter().sum::<usize>() as f64 / qlen as f64) * 10.0).round() / 10.0;
+    let mean_depth = ((depth.iter().sum::<usize>() as f64 / qlen as f64) * 10.0).round() / 10.0;
     let low_coverage_positions = depth.iter().filter(|&&d| d < 30).count();
 
     let verdict = if neff >= 100.0 && low_coverage_positions == 0 {

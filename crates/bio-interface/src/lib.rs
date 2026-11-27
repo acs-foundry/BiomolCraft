@@ -10,8 +10,8 @@ pub mod interface;
 pub mod ppi_dock;
 
 pub use ai_bridge::{
-    DeNovoRequest, DeNovoStagePlan, MsaCoverageReport, MpnnDesignCandidate, MpnnRunConfig,
-    MpnnRunReport, ToolAvailability, analyze_msa_coverage, parse_mpnn_fasta_output,
+    DeNovoRequest, DeNovoStagePlan, MpnnDesignCandidate, MpnnRunConfig, MpnnRunReport,
+    MsaCoverageReport, ToolAvailability, analyze_msa_coverage, parse_mpnn_fasta_output,
     probe_denovo_toolchain, render_denovo_markdown, render_mpnn_markdown, render_msa_coverage_svg,
     resolve_proteindesign_python, run_proteinmpnn_design, stage_denovo_binder,
 };

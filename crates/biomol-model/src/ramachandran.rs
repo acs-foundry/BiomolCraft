@@ -184,10 +184,7 @@ fn residue_atom_coords(mol: &Biomolecule, atom_indices: &[usize], name: &str) ->
 /// Compute exact backbone `(φ, ψ, ω)` Ramachandran audit for all covalently continuous
 /// protein residues in `mol` (optionally restricted to `chain_filter`).
 #[must_use]
-pub fn analyze_ramachandran(
-    mol: &Biomolecule,
-    chain_filter: Option<char>,
-) -> RamachandranReport {
+pub fn analyze_ramachandran(mol: &Biomolecule, chain_filter: Option<char>) -> RamachandranReport {
     let mut points = Vec::new();
     let mut favored_count = 0usize;
     let mut allowed_count = 0usize;

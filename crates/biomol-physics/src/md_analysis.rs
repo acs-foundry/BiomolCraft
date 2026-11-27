@@ -10,9 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use craftbio_report::escape_markup;
-use craftbio_struct::{
-    Biomolecule, ResidueClass, detect_hbonds, dist3, kabsch_superpose,
-};
+use craftbio_struct::{Biomolecule, ResidueClass, detect_hbonds, dist3, kabsch_superpose};
 use serde::{Deserialize, Serialize};
 
 /// Per-frame global structural trajectory metrics.
@@ -140,7 +138,10 @@ pub fn analyze_md_trajectory(
             mol.atoms.len()
         ));
     }
-    let ref_guides: Vec<[f64; 3]> = guide_meta.iter().map(|&(i, ..)| ref_frame_coords[i]).collect();
+    let ref_guides: Vec<[f64; 3]> = guide_meta
+        .iter()
+        .map(|&(i, ..)| ref_frame_coords[i])
+        .collect();
 
     // Superpose every frame onto frame 0 via exact Kabsch alignment & accumulate mean coordinates for RMSF
     let n_frames = mol.frames.len();
@@ -198,7 +199,13 @@ pub fn analyze_md_trajectory(
             for (atom, &c) in scratch_mol.atoms.iter_mut().zip(&fr.coords) {
                 atom.coords = c;
             }
-            let hbs = detect_hbonds(&scratch_mol, None, None, hbond_cutoff_a.clamp(2.6, 4.0), 115.0);
+            let hbs = detect_hbonds(
+                &scratch_mol,
+                None,
+                None,
+                hbond_cutoff_a.clamp(2.6, 4.0),
+                115.0,
+            );
             frame_hb = hbs.len();
             // Deduplicate per residue-pair within a single frame so occupancy stays <= 100%
             let mut seen_this_frame: BTreeMap<(String, String, bool), f64> = BTreeMap::new();
@@ -319,8 +326,8 @@ pub fn analyze_md_trajectory(
         .fold(0.0_f64, f64::max);
     let final_rmsd = frame_metrics.last().map_or(0.0, |f| f.ca_rmsd_a);
 
-    let mean_rg = frame_metrics.iter().map(|f| f.rg_a).sum::<f64>()
-        / (frame_metrics.len().max(1) as f64);
+    let mean_rg =
+        frame_metrics.iter().map(|f| f.rg_a).sum::<f64>() / (frame_metrics.len().max(1) as f64);
     let rg_var = frame_metrics
         .iter()
         .map(|f| (f.rg_a - mean_rg).powi(2))

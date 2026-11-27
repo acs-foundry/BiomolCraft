@@ -310,11 +310,7 @@ pub fn inspect_structure_info(mol: &Biomolecule) -> StructureInfoReport {
 
 /// Render Markdown output for `info <summary|chains|polymers|missing|residues|atoms>`.
 #[must_use]
-pub fn render_info_markdown(
-    mol: &Biomolecule,
-    sub: &str,
-    mask: Option<&[bool]>,
-) -> String {
+pub fn render_info_markdown(mol: &Biomolecule, sub: &str, mask: Option<&[bool]>) -> String {
     let rep = inspect_structure_info(mol);
     let mut md = String::new();
     match sub.to_ascii_lowercase().as_str() {
@@ -355,11 +351,13 @@ pub fn render_info_markdown(
                 rep.title
             );
             for (cid, stretches) in &rep.modeled_stretches {
-                let s_txt: Vec<String> = stretches
-                    .iter()
-                    .map(|(a, b)| format!("{a}–{b}"))
-                    .collect();
-                let _ = writeln!(md, "- **Chain `{cid}` modeled stretches:** {}", s_txt.join(", "));
+                let s_txt: Vec<String> =
+                    stretches.iter().map(|(a, b)| format!("{a}–{b}")).collect();
+                let _ = writeln!(
+                    md,
+                    "- **Chain `{cid}` modeled stretches:** {}",
+                    s_txt.join(", ")
+                );
             }
             if rep.missing_gaps.is_empty() {
                 md.push_str("\nNo internal residue-numbering gaps detected.\n");
@@ -403,7 +401,12 @@ pub fn render_info_markdown(
                     let range = if g.missing_count == 1 {
                         format!("single residue {}", g.prev_res + 1)
                     } else {
-                        format!("{}–{} ({} res)", g.prev_res + 1, g.next_res - 1, g.missing_count)
+                        format!(
+                            "{}–{} ({} res)",
+                            g.prev_res + 1,
+                            g.next_res - 1,
+                            g.missing_count
+                        )
                     };
                     let _ = writeln!(md, "- Chain `{}`: {range}", g.chain);
                 }

@@ -513,8 +513,7 @@ pub fn estimate_mutation_ddg_fold(
     res_seq: i32,
     new_aa: char,
 ) -> f64 {
-    ddg::evaluate_ddg_fold_point(mol, chain, res_seq, new_aa)
-        .map_or(0.0, |r| r.ddg_kcal_mol)
+    ddg::evaluate_ddg_fold_point(mol, chain, res_seq, new_aa).map_or(0.0, |r| r.ddg_kcal_mol)
 }
 
 /// Build 3D visual overlays (`SphereOverlay` tunnels & active sites + `LineOverlay` disulfide previews).

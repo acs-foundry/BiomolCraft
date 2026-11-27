@@ -490,14 +490,16 @@ pub fn residue_backbone_phi_psi(
     };
     let phi = if pos > 0 {
         atom(pos - 1, "C").and_then(|c_prev| {
-            (dist3(c_prev, n) <= 2.1).then(|| (measure_dihedral_deg(c_prev, n, ca, c) * 10.0).round() / 10.0)
+            (dist3(c_prev, n) <= 2.1)
+                .then(|| (measure_dihedral_deg(c_prev, n, ca, c) * 10.0).round() / 10.0)
         })
     } else {
         None
     };
     let psi = if pos + 1 < prot.len() {
         atom(pos + 1, "N").and_then(|n_next| {
-            (dist3(c, n_next) <= 2.1).then(|| (measure_dihedral_deg(n, ca, c, n_next) * 10.0).round() / 10.0)
+            (dist3(c, n_next) <= 2.1)
+                .then(|| (measure_dihedral_deg(n, ca, c, n_next) * 10.0).round() / 10.0)
         })
     } else {
         None
@@ -864,8 +866,8 @@ pub fn mutate_residue_3d(
             }
             let d = dist3(sa.coords, oa.coords);
             let overlap = (rsa + vdw_radius(&oa.element)) - d;
-            let polar_pair =
-                matches!(sa.element.as_str(), "N" | "O") && matches!(oa.element.as_str(), "N" | "O");
+            let polar_pair = matches!(sa.element.as_str(), "N" | "O")
+                && matches!(oa.element.as_str(), "N" | "O");
             if overlap >= 0.60 && !(polar_pair && d >= 2.35) {
                 clash_count += 1;
                 max_overlap = max_overlap.max(overlap);

@@ -254,7 +254,10 @@ fn formal_charge_ph74(aa: char) -> f64 {
 }
 
 fn is_polar_hbond(aa: char) -> bool {
-    matches!(aa, 'S' | 'T' | 'N' | 'Q' | 'Y' | 'H' | 'D' | 'E' | 'K' | 'R' | 'W')
+    matches!(
+        aa,
+        'S' | 'T' | 'N' | 'Q' | 'Y' | 'H' | 'D' | 'E' | 'K' | 'R' | 'W'
+    )
 }
 
 struct ResidueEnv {
@@ -270,7 +273,11 @@ struct ResidueEnv {
 
 fn residue_sidechain_anchor(mol: &Biomolecule, res: &Residue) -> [f64; 3] {
     for target in ["CB", "CG", "CA"] {
-        if let Some(&idx) = res.atom_indices.iter().find(|&&i| mol.atoms[i].name == target) {
+        if let Some(&idx) = res
+            .atom_indices
+            .iter()
+            .find(|&&i| mol.atoms[i].name == target)
+        {
             return mol.atoms[idx].coords;
         }
     }
@@ -280,9 +287,10 @@ fn residue_sidechain_anchor(mol: &Biomolecule, res: &Residue) -> [f64; 3] {
 }
 
 fn residue_tip_coord(mol: &Biomolecule, res: &Residue) -> [f64; 3] {
-    let ca = res
-        .guide_idx
-        .map_or_else(|| residue_sidechain_anchor(mol, res), |i| mol.atoms[i].coords);
+    let ca = res.guide_idx.map_or_else(
+        || residue_sidechain_anchor(mol, res),
+        |i| mol.atoms[i].coords,
+    );
     let mut best = ca;
     let mut best_d = -1.0_f64;
     for &ai in &res.atom_indices {
@@ -326,9 +334,10 @@ fn compute_residue_env(mol: &Biomolecule, res: &Residue, sasa_per_atom: &[f64]) 
             if other.class != ResidueClass::Protein {
                 continue;
             }
-            let o_ca = other
-                .guide_idx
-                .map_or_else(|| residue_sidechain_anchor(mol, other), |i| mol.atoms[i].coords);
+            let o_ca = other.guide_idx.map_or_else(
+                || residue_sidechain_anchor(mol, other),
+                |i| mol.atoms[i].coords,
+            );
             if dist3(anchor, o_ca) > 13.0 {
                 continue;
             }
@@ -342,10 +351,7 @@ fn compute_residue_env(mol: &Biomolecule, res: &Residue, sasa_per_atom: &[f64]) 
                     packing_atoms += 1;
                 }
                 let d_tip = dist3(tip, a.coords);
-                if !counted_hb
-                    && d_tip <= 3.6
-                    && matches!(a.element.as_str(), "N" | "O")
-                {
+                if !counted_hb && d_tip <= 3.6 && matches!(a.element.as_str(), "N" | "O") {
                     polar_hbond_partners += 1;
                     counted_hb = true;
                 }
@@ -496,11 +502,7 @@ fn ss_label(ss: SecondaryStructure) -> &'static str {
     }
 }
 
-fn evaluate_point_with_env(
-    res: &Residue,
-    new_aa: char,
-    env: &ResidueEnv,
-) -> PointDdgResult {
+fn evaluate_point_with_env(res: &Residue, new_aa: char, env: &ResidueEnv) -> PointDdgResult {
     let wt = res.code.to_ascii_uppercase();
     let mt = new_aa.to_ascii_uppercase();
     let (eh, ep, es, ee, ed) = eval_terms_for_pair(wt, mt, res.ss, env);
@@ -694,8 +696,7 @@ pub fn run_dms_scan_rust(
 
     all_muts.sort_by(|a, b| a.ddg_kcal_mol.total_cmp(&b.ddg_kcal_mol));
     let top_stabilizing: Vec<PointDdgResult> = all_muts.iter().take(20).cloned().collect();
-    let top_destabilizing: Vec<PointDdgResult> =
-        all_muts.iter().rev().take(15).cloned().collect();
+    let top_destabilizing: Vec<PointDdgResult> = all_muts.iter().rev().take(15).cloned().collect();
 
     Ok(DmsScanReport {
         title: mol.title.clone(),
