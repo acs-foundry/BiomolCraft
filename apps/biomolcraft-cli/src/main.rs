@@ -36,7 +36,9 @@ use biomol_physics::{
     render_md_analytics_svg, render_rmsd_trace_svg, run_local_langevin_md, run_openmm_biomol_md,
 };
 use biomol_rna::{
-    analyze_ncrna_mrna, find_rna_preset, render_rna_arc_svg, render_rna_markdown, rna_presets,
+    OligoModality, analyze_ncrna_mrna, design_oligos_from_mrna, find_rna_preset,
+    parse_fasta_transcripts, render_oligo_design_csv, render_oligo_design_markdown,
+    render_rna_arc_svg, render_rna_markdown, rna_presets,
 };
 use biomol_script::{
     BiomolSession, COMMAND_REGISTRY, fetch_structure_spec, filter_command_palette,
@@ -244,6 +246,42 @@ enum Commands {
         out_md: Option<PathBuf>,
         #[arg(long)]
         out_svg: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Design siRNA (21-nt RISC) or ASO gapmer (20-nt 5-10-5 RNase H1) candidates directly from a target mRNA FASTA/sequence with off-target audit & synthesis chemistry recipes.
+    DesignOligo {
+        /// Target mRNA FASTA file (`.fa` / `.fasta`).
+        #[arg(long)]
+        mrna: Option<PathBuf>,
+        /// Target mRNA raw sequence string (alternative to `--mrna`).
+        #[arg(long)]
+        seq: Option<String>,
+        /// Target gene/transcript display name.
+        #[arg(long)]
+        name: Option<String>,
+        /// Oligonucleotide modality (`sirna` | `aso`).
+        #[arg(long, default_value = "sirna")]
+        modality: String,
+        /// Optional local FASTA of off-target transcripts for seed (nt 2-8) & near-match screening.
+        #[arg(long)]
+        offtarget_fasta: Option<PathBuf>,
+        /// Target organ/tissue for delivery conjugate recommendation (`liver`, `brain`, `kidney`, `systemic`).
+        #[arg(long, default_value = "systemic")]
+        organ: String,
+        /// Number of non-overlapping top candidates to return.
+        #[arg(long, default_value_t = 10)]
+        top: usize,
+        /// Optional Markdown dossier output path.
+        #[arg(long)]
+        out_md: Option<PathBuf>,
+        /// Optional CSV synthesis ordering table output path.
+        #[arg(long)]
+        out_csv: Option<PathBuf>,
+        /// Optional JSON report output path.
+        #[arg(long)]
+        out_json: Option<PathBuf>,
+        /// Print raw JSON on stdout instead of Markdown.
         #[arg(long)]
         json: bool,
     },
@@ -1345,6 +1383,70 @@ fn run() -> Result<(), String> {
                     "{}",
                     serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?
                 );
+            } else {
+                print!("{md}");
+            }
+        }
+        Commands::DesignOligo {
+            mrna,
+            seq,
+            name,
+            modality,
+            offtarget_fasta,
+            organ,
+            top,
+            out_md,
+            out_csv,
+            out_json,
+            json,
+        } => {
+            let (target_name, target_seq) = if let Some(mp) = mrna {
+                let raw = std::fs::read_to_string(&mp).map_err(|e| e.to_string())?;
+                let mut recs = parse_fasta_transcripts(&raw).map_err(|e| e.to_string())?;
+                let (hdr, s) = recs.remove(0);
+                (name.unwrap_or(hdr), s)
+            } else if let Some(s) = seq {
+                (name.unwrap_or_else(|| "target_mrna".to_string()), s)
+            } else {
+                return Err("provide --mrna <FASTA> or --seq <RNA_OR_DNA>".to_string());
+            };
+            let mod_enum = match modality.to_ascii_lowercase().as_str() {
+                "sirna" | "si_rna" => OligoModality::SiRna,
+                "aso" | "gapmer" | "aso_gapmer" => OligoModality::AsoGapmer,
+                other => {
+                    return Err(format!(
+                        "unknown --modality '{other}' (expected 'sirna' or 'aso')"
+                    ));
+                }
+            };
+            let offtargets = if let Some(otp) = offtarget_fasta {
+                let raw = std::fs::read_to_string(&otp).map_err(|e| e.to_string())?;
+                parse_fasta_transcripts(&raw).map_err(|e| e.to_string())?
+            } else {
+                Vec::new()
+            };
+            let rep = design_oligos_from_mrna(
+                &target_name,
+                &target_seq,
+                mod_enum,
+                &offtargets,
+                &organ,
+                top,
+            )
+            .map_err(|e| e.to_string())?;
+            let md = render_oligo_design_markdown(&rep);
+            let rep_json = serde_json::to_string_pretty(&rep).map_err(|e| e.to_string())?;
+            if let Some(p) = out_md {
+                write_text(&p, &md)?;
+            }
+            if let Some(p) = out_csv {
+                write_text(&p, &render_oligo_design_csv(&rep))?;
+            }
+            if let Some(p) = out_json {
+                write_text(&p, &rep_json)?;
+            }
+            if json {
+                println!("{rep_json}");
             } else {
                 print!("{md}");
             }

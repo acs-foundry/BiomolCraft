@@ -9,6 +9,14 @@
 
 use std::fmt::Write as _;
 
+pub mod oligo_design;
+
+pub use oligo_design::{
+    OligoCandidate, OligoDesignReport, OligoModality, design_oligos_from_mrna,
+    parse_fasta_transcripts, render_oligo_design_csv, render_oligo_design_markdown,
+    reverse_complement_rna,
+};
+
 use craftbio_report::escape_markup;
 use craftbio_struct::BasePair3D;
 use serde::{Deserialize, Serialize};
