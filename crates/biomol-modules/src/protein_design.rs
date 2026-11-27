@@ -206,6 +206,16 @@ pub struct ProteinDesignTransfer {
     pub input_pdb: String,
     pub fasta_path: String,
     pub caveats: Vec<String>,
+    /// Optional calibrated evidence ledger. Older transfers without these fields
+    /// remain valid, which keeps the v1 wire format backward compatible.
+    #[serde(default)]
+    pub confidence: Option<crate::protein_design_evidence::CandidateConfidence>,
+    #[serde(default)]
+    pub evidence_items: Vec<crate::protein_design_evidence::EvidenceItem>,
+    #[serde(default)]
+    pub calibration: Option<crate::protein_design_evidence::CandidateCalibration>,
+    #[serde(default)]
+    pub falsifiers: Vec<String>,
 }
 
 /// Files produced by a bundle write. FASTA/transfer files are `None` when no
@@ -607,6 +617,10 @@ pub fn protein_design_transfer(
             "Computational candidate; folding, binding and activity are unvalidated.".to_string(),
             "Canonical residues only; modifications require HELM/notation.".to_string(),
         ],
+        confidence: None,
+        evidence_items: Vec::new(),
+        calibration: None,
+        falsifiers: Vec::new(),
     })
 }
 
@@ -644,57 +658,13 @@ pub fn render_transfer_fasta(transfer: &ProteinDesignTransfer) -> String {
     )
 }
 
-fn write_text(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn write_text(path: &Path, text: &str) -> Result<(), String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     std::fs::write(path, text).map_err(|e| e.to_string())
-}
-
-/// Write a complete campaign bundle. Sequence artifacts are written only when a
-/// locally available report/runtime supplied real candidates.
-pub fn write_protein_design_bundle(
-    out_dir: &Path,
-    campaign: &ProteinDesignCampaign,
-    report: Option<&MpnnRunReport>,
-) -> Result<ProteinDesignBundle, String> {
-    std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
-    let campaign_json = out_dir.join("campaign.json");
-    let campaign_md = out_dir.join("campaign.md");
-    write_text(
-        &campaign_json,
-        &serde_json::to_string_pretty(campaign).map_err(|e| e.to_string())?,
-    )?;
-    write_text(&campaign_md, &render_protein_design_markdown(campaign))?;
-
-    let mut bundle = ProteinDesignBundle {
-        campaign_json,
-        campaign_md,
-        ..Default::default()
-    };
-    let Some(report) = report else {
-        return Ok(bundle);
-    };
-    let transfers = protein_design_transfers(campaign, report)?;
-    if transfers.is_empty() {
-        return Ok(bundle);
-    }
-    let mut fasta_text = String::new();
-    for transfer in &transfers {
-        fasta_text.push_str(&render_transfer_fasta(transfer));
-        let path = out_dir.join(format!("{}.transfer.json", transfer.candidate_id));
-        write_text(
-            &path,
-            &serde_json::to_string_pretty(transfer).map_err(|e| e.to_string())?,
-        )?;
-        bundle.transfers.push(path);
-    }
-    let fasta = out_dir.join("designs.fasta");
-    write_text(&fasta, &fasta_text)?;
-    bundle.fasta = Some(fasta);
-    Ok(bundle)
 }
 
 #[cfg(test)]
@@ -718,6 +688,10 @@ mod tests {
             input_pdb: "in.pdb".to_string(),
             fasta_path: "out/seqs/design.fa".to_string(),
             caveats: Vec::new(),
+            confidence: None,
+            evidence_items: Vec::new(),
+            calibration: None,
+            falsifiers: Vec::new(),
         }
     }
 

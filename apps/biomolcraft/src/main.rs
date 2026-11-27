@@ -2821,7 +2821,7 @@ impl BiomolCraftApp {
             && let Some(campaign) = self.protein_design_campaign.as_ref()
         {
             let out = PathBuf::from(&self.protein_design_out_dir);
-            match write_protein_design_bundle(&out, campaign, None) {
+            match write_protein_design_bundle(&out, campaign, None, None) {
                 Ok(bundle) => {
                     self.protein_design_status = format!(
                         "Wrote {}",

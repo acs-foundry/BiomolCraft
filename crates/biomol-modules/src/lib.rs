@@ -8,13 +8,21 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 mod protein_design;
+pub(crate) mod protein_design_evidence;
 
 pub use protein_design::{
     CAMPAIGN_SCHEMA, ProteinDesignBundle, ProteinDesignCampaign, ProteinDesignGoal,
     ProteinDesignRequest, ProteinDesignStage, ProteinDesignStrategy, ProteinDesignTransfer,
     TRANSFER_SCHEMA, plan_protein_design_campaign, protein_design_transfer,
     protein_design_transfers, render_protein_design_markdown, render_transfer_fasta,
-    run_protein_design_module, validate_protein_sequence, write_protein_design_bundle,
+    run_protein_design_module, validate_protein_sequence,
+};
+pub use protein_design_evidence::{
+    AxisConfidence, AxisStatus, CalibrationReport, CandidateCalibration, CandidateConfidence,
+    CandidateEvidence, ConfidenceVerdict, DesignEvidenceBundle, EVIDENCE_SCHEMA, EvidenceItem,
+    EvidenceStatus, ExternalEvidence, SeedSensitivity, build_calibration_report,
+    build_design_evidence_bundle, protein_design_transfers_with_evidence, render_evidence_markdown,
+    write_evidence_bundle, write_protein_design_bundle,
 };
 
 pub use bio_adc::BiologicsFormat;

@@ -22,12 +22,13 @@ use biomol_model::{
     mutate_and_repack_best_rotamer, mutate_residue_3d, swapna_nucleotide_3d,
 };
 use biomol_modules::{
-    ProteinDesignGoal, ProteinDesignRequest, ProteinDesignStrategy, discover_installed_plugins,
-    protein_design_transfers, render_protein_design_markdown, render_transfer_fasta,
-    run_adc_module, run_antibody_module, run_cryoem_molmap_module, run_cryoem_volume_module,
-    run_denovo_cofold_module, run_enzyme_engineering_module, run_enzyme_module, run_ncrna_module,
-    run_physics_anm_module, run_physics_gbsa_module, run_protein_design_module,
-    write_protein_design_bundle,
+    ExternalEvidence, ProteinDesignGoal, ProteinDesignRequest, ProteinDesignStrategy,
+    build_calibration_report, build_design_evidence_bundle, discover_installed_plugins,
+    protein_design_transfers_with_evidence, render_evidence_markdown,
+    render_protein_design_markdown, run_adc_module, run_antibody_module, run_cryoem_molmap_module,
+    run_cryoem_volume_module, run_denovo_cofold_module, run_enzyme_engineering_module,
+    run_enzyme_module, run_ncrna_module, run_physics_anm_module, run_physics_gbsa_module,
+    run_protein_design_module, write_protein_design_bundle,
 };
 use biomol_physics::{
     OpenMmBiomolConfig, analyze_md_trajectory, apply_rmsf_to_bfactors, check_openmm_biomol_env,
@@ -829,14 +830,19 @@ enum Commands {
         seed: u64,
         #[arg(
             long,
-            help = "Reuse an existing design-seq --json report instead of launching the runtime"
+            help = "Reuse a design-seq --json report (repeat for multiple seeds) instead of launching the runtime"
         )]
-        report_json: Option<PathBuf>,
+        report_json: Vec<PathBuf>,
+        #[arg(
+            long,
+            help = "Externally computed metrics as JSON: [{candidate_id, metric, value, status, source, interpretation}]"
+        )]
+        evidence_json: Option<PathBuf>,
         #[arg(long, default_value = "./protein_design_out")]
         out_dir: PathBuf,
         #[arg(
             long,
-            help = "Push the first candidate to a live GeneCraft peer as Craft Link record <FASTA>"
+            help = "Push the first candidate's transfer JSON (with evidence) to a live GeneCraft peer"
         )]
         push_genecraft: bool,
         #[arg(long)]
@@ -2844,6 +2850,7 @@ fn run() -> Result<(), String> {
             omit_aas,
             seed,
             report_json,
+            evidence_json,
             out_dir,
             push_genecraft,
             json,
@@ -2888,13 +2895,16 @@ fn run() -> Result<(), String> {
             };
             let (_, campaign) = run_protein_design_module(&mol, &req)?;
 
-            let report: Option<MpnnRunReport> = if let Some(path) = report_json {
-                let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-                Some(
-                    serde_json::from_str::<MpnnRunReport>(&text)
-                        .map_err(|e| format!("invalid design-seq report: {e}"))?,
-                )
-            } else if resolve_proteindesign_python().is_some() {
+            let mut reports: Vec<MpnnRunReport> = Vec::new();
+            for path in &report_json {
+                let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+                reports.push(
+                    serde_json::from_str::<MpnnRunReport>(&text).map_err(|e| {
+                        format!("invalid design-seq report {}: {e}", path.display())
+                    })?,
+                );
+            }
+            if reports.is_empty() && resolve_proteindesign_python().is_some() {
                 let cfg = MpnnRunConfig {
                     input_pdb: pdb.clone(),
                     design_chains: req.chains.clone(),
@@ -2906,15 +2916,34 @@ fn run() -> Result<(), String> {
                     out_dir: out_dir.join("mpnn"),
                     use_ligand_mpnn: false,
                 };
-                Some(run_proteinmpnn_design(&cfg)?)
-            } else {
-                None
+                reports.push(run_proteinmpnn_design(&cfg)?);
+            }
+            let external_evidence: Vec<ExternalEvidence> = match &evidence_json {
+                Some(path) => {
+                    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+                    serde_json::from_str(&text)
+                        .map_err(|e| format!("invalid evidence JSON: {e}"))?
+                }
+                None => Vec::new(),
             };
-
-            let bundle = write_protein_design_bundle(&out_dir, &campaign, report.as_ref())?;
+            let report_refs: Vec<&MpnnRunReport> = reports.iter().collect();
+            let calibration = reports
+                .first()
+                .map(|_| build_calibration_report(&campaign, &report_refs, 32, req.seed));
+            let evidence = calibration
+                .as_ref()
+                .map(|c| build_design_evidence_bundle(&campaign, c, &external_evidence));
+            let bundle = write_protein_design_bundle(
+                &out_dir,
+                &campaign,
+                reports.first(),
+                evidence.as_ref(),
+            )?;
             if push_genecraft {
-                let transfers = match report.as_ref() {
-                    Some(rep) => protein_design_transfers(&campaign, rep)?,
+                let transfers = match reports.first() {
+                    Some(rep) => {
+                        protein_design_transfers_with_evidence(&campaign, rep, evidence.as_ref())?
+                    }
                     None => Vec::new(),
                 };
                 match transfers.first() {
@@ -2929,11 +2958,14 @@ fn run() -> Result<(), String> {
                                 println!("No live GeneCraft peer found; bundle staged locally.")
                             }
                             Some(peer) => {
-                                let command = format!("record {}", render_transfer_fasta(transfer));
+                                // Transfer JSON carries the ledger, not only the sequence.
+                                let payload =
+                                    serde_json::to_string(transfer).map_err(|e| e.to_string())?;
+                                let command = format!("record {payload}");
                                 let rep =
                                     send_dsl_via_craft_link(peer, "biomolcraft-cli", &command)
                                         .map_err(|e| e.to_string())?;
-                                println!("Pushed candidate to GeneCraft: {rep}");
+                                println!("Pushed candidate evidence to GeneCraft: {rep}");
                             }
                         }
                     }
@@ -2947,6 +2979,7 @@ fn run() -> Result<(), String> {
                     .collect();
                 let output = serde_json::json!({
                     "campaign": campaign,
+                    "evidence": evidence.as_ref(),
                     "bundle": {
                         "campaign_json": bundle.campaign_json.to_string_lossy(),
                         "campaign_md": bundle.campaign_md.to_string_lossy(),
@@ -2960,6 +2993,9 @@ fn run() -> Result<(), String> {
                 );
             } else {
                 println!("{}", render_protein_design_markdown(&campaign));
+                if let Some(bundle_evidence) = evidence.as_ref() {
+                    println!("{}", render_evidence_markdown(bundle_evidence));
+                }
                 println!(
                     "Bundle: {}",
                     bundle.campaign_json.parent().unwrap_or(&out_dir).display()

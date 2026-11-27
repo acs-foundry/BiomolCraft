@@ -24,8 +24,11 @@ cargo build --release --workspace
 ./target/release/biomolcraft-cli enzyme --pdb 1KE6.pdb --out-png 1ke6_tunnels.png
 ./target/release/biomolcraft-cli md --pdb 5JDS.pdb --engine openmm --platform CUDA
 ./target/release/biomolcraft-cli protein-design --pdb design.pdb --goal enzyme --strategy redesign --chains A --hotspots A55,A57 --out-dir ./design_out --json
-# Reuse a local design-seq report and push the first candidate to GeneCraft:
-./target/release/biomolcraft-cli protein-design --pdb design.pdb --goal binder --strategy de_novo --chains A --report-json ./mpnn_report.json --push-genecraft
+# Reuse local design-seq reports (repeat for multiple seeds), add external metrics,
+# and push the first candidate's evidence-bearing transfer JSON to GeneCraft:
+./target/release/biomolcraft-cli protein-design --pdb design.pdb --goal binder --strategy de_novo \
+  --chains A --report-json ./mpnn_seed1.json --report-json ./mpnn_seed2.json \
+  --evidence-json ./external_metrics.json --push-genecraft
 ./target/release/biomolcraft
 ```
 
@@ -34,6 +37,25 @@ The Protein Design module never downloads weights or launches wet-lab work. When
 of commands; supply `--report-json` from `design-seq` to produce FASTA/transfer artifacts. The
 candidate FASTA contains canonical residues only and is a computational hypothesis, not a
 validated protein.
+
+Every candidate also carries an **evidence ledger** (`evidence.json` / `evidence.md`, schema
+`biomolcraft.protein-design-evidence.v1`):
+
+- **Internal controls:** native sequence reference, seeded composition-preserving decoys and
+  cross-seed score spread. Percentiles are relative to this pool, not calibrated across targets.
+- **Two confidence axes:** fold and functional plausibility are reported separately, each with an
+  explicit `not_a_measurement_of` boundary. Without external metrics the functional axis is
+  `insufficient` and the verdict is `insufficient_evidence`.
+- **Traceable items:** every number records `computed | predicted | literature | user_input`,
+  its tool/source and an interpretation. `--evidence-json` accepts an array of
+  `{candidate_id, metric, value, status, source, interpretation}` (e.g. `plddt`, `theozyme_rmsd`,
+  `bsa`, `ddg`).
+- **Falsifiers and residual risks:** each candidate states what would overturn its rank, so the
+  shortlist is a testable hypothesis rather than a verdict.
+
+`--push-genecraft` sends the transfer **JSON** (with the ledger) instead of bare FASTA; GeneCraft
+shows the compact confidence summary as canvas provenance and still applies its own
+ComplianceGate at compile/handoff time.
 
 ## License
 Dual-licensed under `MIT` or `Apache-2.0`.
