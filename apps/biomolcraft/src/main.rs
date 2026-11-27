@@ -6,6 +6,9 @@
 //! Native **`ViewDockX`**, Crystallographic Symmetry, 3D SNFG Glycans, Cryo-EM `vop`/Orthoplanes,
 //! Chemical Measurements, MSA/PAE, Conformational Morphing & Movie Maker (`v1.0.0`).
 
+mod miniapps;
+mod tutorials;
+
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -17,15 +20,18 @@ use bio_interface::{
 use biomol_enzyme::{AA20, DmsScanReport, render_dms_markdown, run_dms_scan_rust};
 use biomol_model::{RamaRegion, RamaResidueKind, classify_ramachandran, tug_atom_with_sculpting};
 use biomol_modules::{
-    ModuleId, ProteinDesignGoal, ProteinDesignRequest, ProteinDesignStrategy,
-    discover_installed_plugins, run_adc_module, run_antibody_module, run_enzyme_module,
-    run_ncrna_module, run_pk_tmdd_module, run_protein_design_module, write_protein_design_bundle,
+    ProteinDesignGoal, ProteinDesignRequest, ProteinDesignStrategy, discover_installed_plugins,
+    run_adc_module, run_antibody_module, run_enzyme_module, run_ncrna_module, run_pk_tmdd_module,
+    run_protein_design_module, write_protein_design_bundle,
 };
 use biomol_physics::{
     MdTrajectoryAnalysis, OpenMmEnvStatus, analyze_md_trajectory, apply_rmsf_to_bfactors,
     check_openmm_biomol_env, render_md_analytics_markdown,
 };
-use biomol_rna::{NcRnaAnalysisReport, analyze_ncrna_mrna, find_rna_preset, rna_presets};
+use biomol_rna::{
+    NcRnaAnalysisReport, OligoDesignReport, OligoModality, analyze_ncrna_mrna,
+    design_oligos_from_mrna, find_rna_preset, rna_presets,
+};
 use biomol_script::{BiomolSession, PoseStatusTag, autocomplete_dsl, filter_command_palette};
 use craftbio_scene::{
     ColorScheme, CraftBioLinkServer, DockCraftSceneBundle, GridBox3D, InboundLinkCommand,
@@ -37,6 +43,12 @@ use craftbio_viewport::{
     show_biomol_viewport_ex,
 };
 use eframe::egui;
+
+use crate::miniapps::{
+    ALL_MINI_APPS, CompoundSubTab, MiniAppId, WorkspaceWindows, mini_app_meta,
+    render_mini_app_header,
+};
+use crate::tutorials::{TutorialAction, TutorialState, built_in_tutorials};
 
 /// Path shown in the UI for the bundled pilot structures.
 ///
@@ -225,6 +237,17 @@ pub struct BiomolCraftApp {
     ppi_rec_hotspots: String,
     ppi_lig_hotspots: String,
     ppi_report: Option<PpiDockReport>,
+
+    // Floating Mini-Apps, Interactive Tutorials, Clickable 3D Docking Box & siRNA/ASO Designer
+    workspace: WorkspaceWindows,
+    tutorial_state: TutorialState,
+    show_gridbox_3d: bool,
+    click_box_opens_dockcraft: bool,
+    oligo_target_name: String,
+    oligo_mrna_seq: String,
+    oligo_modality: OligoModality,
+    oligo_organ: String,
+    oligo_report: Option<OligoDesignReport>,
 }
 
 impl Default for BiomolCraftApp {
@@ -330,6 +353,15 @@ impl BiomolCraftApp {
             ppi_rec_hotspots: String::new(),
             ppi_lig_hotspots: String::new(),
             ppi_report: None,
+            workspace: WorkspaceWindows::default(),
+            tutorial_state: TutorialState::default(),
+            show_gridbox_3d: true,
+            click_box_opens_dockcraft: true,
+            oligo_target_name: "MYC_mRNA_demo".to_string(),
+            oligo_mrna_seq: "ATGCCCCTCAACGTAAGCTTCACCAACAGGAACTATGACCTCGACTACGACTCGGTGCAGCCGTATTTCTACTGCGACGAGGAGGAGAACTTCTACCAGCAGCAGCAGCAGAGCGAGCTGCAGCCCCCGGCGCCCAGCGAGGATATCTGGAAGAAATTCGAGCTGCTGCCCACCCCGCTC".to_string(),
+            oligo_modality: OligoModality::SiRna,
+            oligo_organ: "liver".to_string(),
+            oligo_report: None,
         };
 
         if let Some(bundle_path) = startup.dock_bundle {
@@ -526,14 +558,131 @@ impl BiomolCraftApp {
         }
     }
 
-    fn dock_here_in_dockcraft(&mut self) {
+    fn active_grid_box(&self) -> Option<GridBox3D> {
+        if let Some(ref vd) = self.session.viewdock
+            && vd.show_grid_box
+            && let Some(gb) = vd.editable_grid_box
+        {
+            return Some(gb);
+        }
+        if self.show_gridbox_3d {
+            return self.session.render_opts.grid_box;
+        }
+        None
+    }
+
+    fn ensure_grid_box_visible(&mut self) {
+        self.show_gridbox_3d = true;
+        if self.active_grid_box().is_some() {
+            return;
+        }
+        if let Some(first_pocket) = self.session.binding_pockets.first() {
+            let pid = first_pocket.pocket_id;
+            self.run_dsl(&format!("pocket_box {pid}"));
+            return;
+        }
+        if let Some(snap) = self.session.current_selection_box_snapshot(5.0) {
+            self.session.render_opts.grid_box = Some(snap.grid_box);
+            self.session.dirty_geometry = true;
+            self.sync_viewport_scene();
+            return;
+        }
+        if let Some(mol) = self.session.active_molecule()
+            && !mol.atoms.is_empty()
+        {
+            let n = mol.atoms.len() as f64;
+            let mut sum = [0.0_f64; 3];
+            for a in &mol.atoms {
+                sum[0] += a.coords[0];
+                sum[1] += a.coords[1];
+                sum[2] += a.coords[2];
+            }
+            self.session.render_opts.grid_box = Some(GridBox3D {
+                center: [sum[0] / n, sum[1] / n, sum[2] / n],
+                size: [22.0, 22.0, 22.0],
+                spacing: 0.375,
+            });
+            self.session.dirty_geometry = true;
+            self.sync_viewport_scene();
+        }
+    }
+
+    fn open_dockcraft_gui_with_box(&mut self) {
         let Some(mol) = self.session.active_molecule().cloned() else {
-            self.status_line = "Load a receptor structure first.".to_string();
+            self.status_line = "Carga primero una estructura receptora.".to_string();
             return;
         };
-        let Some(snap) = self.session.current_selection_box_snapshot(5.0) else {
-            self.status_line =
-                "Select binding-site residues or set a GridBox in ViewDockX first.".to_string();
+        self.ensure_grid_box_visible();
+        let gb = self
+            .active_grid_box()
+            .or_else(|| {
+                self.session
+                    .current_selection_box_snapshot(5.0)
+                    .map(|s| s.grid_box)
+            })
+            .unwrap_or(GridBox3D {
+                center: [0.0, 0.0, 0.0],
+                size: [22.0, 22.0, 22.0],
+                spacing: 0.375,
+            });
+        let tmp_dir = std::env::temp_dir().join("biomolcraft_dock_handoff");
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let rec_path = tmp_dir.join("receptor.pdb");
+        if let Err(e) = std::fs::write(&rec_path, write_pdb(&mol)) {
+            self.status_line = format!("No se pudo escribir receptor temporal: {e}");
+            return;
+        }
+        let box_json = serde_json::json!({
+            "center": gb.center,
+            "size": gb.size,
+            "source": "biomolcraft",
+            "receptor_pdb": rec_path.display().to_string(),
+        });
+        let _ = std::fs::write(
+            tmp_dir.join("gridbox.json"),
+            serde_json::to_string_pretty(&box_json).unwrap_or_default(),
+        );
+        let center_s = format!(
+            "{:.3},{:.3},{:.3}",
+            gb.center[0], gb.center[1], gb.center[2]
+        );
+        let size_s = format!("{:.2},{:.2},{:.2}", gb.size[0], gb.size[1], gb.size[2]);
+        match Command::new("dockcraft")
+            .arg(&rec_path)
+            .args(["--box-center", &center_s, "--box-size", &size_s])
+            .spawn()
+        {
+            Ok(_) => {
+                let msg = format!(
+                    "Abierto DockCraft con receptor + Caja 3D ({:.1},{:.1},{:.1} | {:.0}×{:.0}×{:.0} Å)",
+                    gb.center[0], gb.center[1], gb.center[2], gb.size[0], gb.size[1], gb.size[2]
+                );
+                self.status_line = msg.clone();
+                self.console_log.push(msg);
+            }
+            Err(e) => {
+                self.status_line = format!("No se pudo abrir la ventana de dockcraft: {e}");
+            }
+        }
+    }
+
+    fn dock_here_in_dockcraft(&mut self) {
+        let lig_path_str = self.dock_ligand_input.trim().to_string();
+        if lig_path_str.is_empty() {
+            self.open_dockcraft_gui_with_box();
+            return;
+        }
+        let Some(mol) = self.session.active_molecule().cloned() else {
+            self.status_line = "Carga primero una estructura receptora.".to_string();
+            return;
+        };
+        self.ensure_grid_box_visible();
+        let Some(gb) = self.active_grid_box().or_else(|| {
+            self.session
+                .current_selection_box_snapshot(5.0)
+                .map(|s| s.grid_box)
+        }) else {
+            self.status_line = "Activa o ajusta la Caja de Selección 3D primero.".to_string();
             return;
         };
         let tmp_dir = std::env::temp_dir().join("biomolcraft_dock_handoff");
@@ -543,22 +692,8 @@ impl BiomolCraftApp {
             self.status_line = format!("Failed to write temp receptor: {e}");
             return;
         }
-        let lig_path_str = self.dock_ligand_input.trim().to_string();
-        if lig_path_str.is_empty() {
-            // Launch DockCraft GUI preloaded with receptor so user can pick library/ligand interactively
-            match Command::new("dockcraft").arg(&rec_path).spawn() {
-                Ok(_) => {
-                    self.status_line =
-                        "Launched DockCraft GUI with active receptor — click 'Box ← BiomolCraft' to sync GridBox!"
-                            .to_string();
-                }
-                Err(e) => self.status_line = format!("Could not launch dockcraft: {e}"),
-            }
-            return;
-        }
         let out_bundle = tmp_dir.join("viewdock_result.dockbundle.json");
         let out_sdf = tmp_dir.join("docked_poses.sdf");
-        let gb = snap.grid_box;
         let center_s = format!(
             "{:.3},{:.3},{:.3}",
             gb.center[0], gb.center[1], gb.center[2]
@@ -585,7 +720,7 @@ impl BiomolCraftApp {
         match res {
             Ok(out) if out.status.success() && out_bundle.is_file() => {
                 self.run_dsl(&format!("load_dock {}", out_bundle.display()));
-                self.right_tab = RightModuleTab::ViewDockX;
+                self.workspace.open(MiniAppId::DockingPockets);
             }
             Ok(out) => {
                 let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
@@ -806,24 +941,53 @@ impl eframe::App for BiomolCraftApp {
                         ui.close_menu();
                     }
                 });
-                ui.menu_button("Modules", |ui| {
-                    if ui.button("ViewDockX (DockCraft Poses & HYDE)").clicked() {
-                        self.right_tab = RightModuleTab::ViewDockX;
-                        ui.close_menu();
-                    }
-                    ui.separator();
-                    for (tab, id) in [
-                        (RightModuleTab::Antibodies, ModuleId::AntibodiesVhh),
-                        (RightModuleTab::NcRnaMrna, ModuleId::NcRnaMrna),
-                        (RightModuleTab::Enzymes, ModuleId::EnzymesCatalysis),
-                        (RightModuleTab::AdcPk, ModuleId::AdcsBioconjugates),
-                        (RightModuleTab::ProteinDesign, ModuleId::ProteinDesign),
-                    ] {
-                        if ui.button(id.label()).clicked() {
-                            self.right_tab = tab;
-                            self.run_dsl(&format!("module {}", id.short_key()));
+                ui.menu_button("Mini-Apps", |ui| {
+                    for meta in ALL_MINI_APPS {
+                        let open = self.workspace.open_apps.contains(&meta.id);
+                        let lbl = if open {
+                            format!("✓ {}", meta.short_label)
+                        } else {
+                            meta.short_label.to_string()
+                        };
+                        if ui
+                            .button(lbl)
+                            .on_hover_text(meta.what_it_does)
+                            .clicked()
+                        {
+                            self.workspace.toggle(meta.id);
+                            if meta.id == MiniAppId::DockingPockets {
+                                self.ensure_grid_box_visible();
+                            }
                             ui.close_menu();
                         }
+                    }
+                    ui.separator();
+                    if ui
+                        .checkbox(
+                            &mut self.workspace.show_classic_right_panel,
+                            "Mostrar panel lateral derecho clásico",
+                        )
+                        .changed()
+                    {
+                        ui.close_menu();
+                    }
+                    if ui
+                        .checkbox(
+                            &mut self.workspace.left_panel_floating,
+                            "Panel Modelos/Estilos como ventana flotante móvil",
+                        )
+                        .changed()
+                    {
+                        ui.close_menu();
+                    }
+                    if ui
+                        .checkbox(
+                            &mut self.workspace.console_panel_floating,
+                            "Panel Secuencia/Consola como ventana flotante móvil",
+                        )
+                        .changed()
+                    {
+                        ui.close_menu();
                     }
                 });
                 ui.menu_button("Suite (CraftBio & ArtCraft)", |ui| {
@@ -833,7 +997,11 @@ impl eframe::App for BiomolCraftApp {
                         ("AdmetCraft (ADMET & PBPK)", "admetcraft"),
                     ] {
                         if ui.button(lbl).clicked() {
-                            self.spawn_sibling(bin);
+                            if bin == "dockcraft" {
+                                self.open_dockcraft_gui_with_box();
+                            } else {
+                                self.spawn_sibling(bin);
+                            }
                             ui.close_menu();
                         }
                     }
@@ -849,7 +1017,7 @@ impl eframe::App for BiomolCraftApp {
                     }
                     ui.label(
                         egui::RichText::new(
-                            "BiomolCraft v1.1.0 · Soft Shadows · .xtc · 3D Pockets · Drag-to-Sculpt · ViewDockX",
+                            "BiomolCraft v1.4.0 · Tutoriales · Mini-Apps Móviles · Caja Docking 3D → DockCraft",
                         )
                         .strong()
                         .color(egui::Color32::from_rgb(56, 189, 248)),
@@ -858,182 +1026,111 @@ impl eframe::App for BiomolCraftApp {
             });
         });
 
-        // Bottom Dock: Clickable Sequence Strip + Trajectory Scrubber + PyMOL/ChimeraX Command Console
-        egui::TopBottomPanel::bottom("biomol_bottom")
-            .resizable(true)
-            .default_height(155.0)
-            .show(ctx, |ui| {
-                let mut click_target: Option<(char, i32, char)> = None;
-                let mut requested_frame: Option<usize> = None;
-                if let Some(mol) = self.session.active_molecule() {
-                    ui.horizontal(|ui| {
-                        ui.strong("Sequence Strip:");
-                        if mol.frames.len() > 1 {
-                            let play_lbl = if self.playing_trajectory {
-                                "⏸ Pause"
-                            } else {
-                                "▶ Play"
-                            };
-                            if ui.small_button(play_lbl).clicked() {
-                                self.playing_trajectory = !self.playing_trajectory;
-                                self.last_frame_tick = Instant::now();
-                            }
-                            let mut cur = mol.active_frame;
-                            let max_f = mol.frames.len().saturating_sub(1);
-                            if ui
-                                .add(egui::Slider::new(&mut cur, 0..=max_f).text("Frame"))
-                                .changed()
-                            {
-                                requested_frame = Some(cur);
-                            }
-                            ui.label(format!("({}/{})", cur + 1, mol.frames.len()));
-                        }
-                        ui.small(&self.picked_atom_info);
+        // Floating Mini-Application Launcher Bar (1-click movable & expandable windows)
+        egui::TopBottomPanel::top("biomol_miniapp_bar").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Mini-Apps:");
+                for meta in ALL_MINI_APPS {
+                    let is_open = self.workspace.open_apps.contains(&meta.id);
+                    let [r, g, b] = meta.accent_rgb;
+                    let text = if is_open {
+                        egui::RichText::new(meta.short_label)
+                            .strong()
+                            .color(egui::Color32::WHITE)
+                    } else {
+                        egui::RichText::new(meta.short_label)
+                    };
+                    let btn = egui::Button::new(text).fill(if is_open {
+                        egui::Color32::from_rgb(r, g, b)
+                    } else {
+                        ui.visuals().widgets.inactive.weak_bg_fill
                     });
-                    egui::ScrollArea::horizontal()
-                        .max_height(34.0)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                for ch in &mol.chains {
-                                    if !matches!(
-                                        ch.dominant_class,
-                                        ResidueClass::Protein
-                                            | ResidueClass::Rna
-                                            | ResidueClass::Dna
-                                    ) {
-                                        continue;
-                                    }
-                                    ui.colored_label(
-                                        egui::Color32::from_rgb(56, 189, 248),
-                                        format!("[{}]", ch.id),
-                                    );
-                                    for r in ch.residues.iter().take(140) {
-                                        if matches!(
-                                            r.class,
-                                            ResidueClass::Protein
-                                                | ResidueClass::Rna
-                                                | ResidueClass::Dna
-                                        ) && ui
-                                            .small_button(format!("{}", r.code))
-                                            .on_hover_text(format!(
-                                                "{}:{}{}",
-                                                r.chain, r.res_name, r.res_seq
-                                            ))
-                                            .clicked()
-                                        {
-                                            click_target = Some((r.chain, r.res_seq, r.code));
-                                        }
-                                    }
-                                }
-                            });
-                        });
-                }
-                if let Some(f_idx) = requested_frame
-                    && let Some(mol) = self.session.active_molecule_mut()
-                {
-                    mol.set_active_frame(f_idx);
-                    self.session.dirty_geometry = true;
-                    self.sync_viewport_scene();
-                }
-                if let Some((c, rseq, code)) = click_target {
-                    self.mut_chain = c.to_string();
-                    self.mut_res_seq = rseq;
-                    self.picked_atom_info = format!("Selected {c}:{code}{rseq}");
-                    self.run_dsl(&format!("select clicked, chain {c} and resi {rseq}"));
-                }
-
-                ui.separator();
-                egui::ScrollArea::vertical()
-                    .max_height(66.0)
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        for line in self.console_log.iter().rev().take(12).rev() {
-                            ui.monospace(line);
-                        }
-                    });
-                let mut execute_now: Option<String> = None;
-                let suggestions = if self.console_input.trim().is_empty() {
-                    Vec::new()
-                } else {
-                    autocomplete_dsl(&self.console_input)
-                };
-                ui.horizontal(|ui| {
-                    ui.strong("DSL>");
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.console_input)
-                            .desired_width((ui.available_width() - 125.0).max(160.0))
-                            .hint_text(
-                                "[TAB] autocomplete · ↑/↓ history · Ctrl+K palette · e.g. save_session /tmp/s.biomol.zip",
-                            ),
-                    );
-                    if resp.has_focus() {
-                        // [TAB] Autocomplete from unified COMMAND_REGISTRY
-                        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
-                            && let Some(first) = suggestions.first()
-                        {
-                            self.console_input = first.insert_text.clone();
-                        }
-                        // Up / Down arrow command history recall
-                        let hlen = self.session.command_history.len();
-                        if hlen > 0 {
-                            if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
-                                let next = match self.history_cursor {
-                                    None => hlen - 1,
-                                    Some(0) => 0,
-                                    Some(idx) => idx - 1,
-                                };
-                                self.history_cursor = Some(next);
-                                self.console_input = self.session.command_history[next].clone();
-                            } else if ui.input(|i| i.key_pressed(egui::Key::ArrowDown))
-                                && let Some(idx) = self.history_cursor
-                            {
-                                if idx + 1 < hlen {
-                                    self.history_cursor = Some(idx + 1);
-                                    self.console_input =
-                                        self.session.command_history[idx + 1].clone();
-                                } else {
-                                    self.history_cursor = None;
-                                    self.console_input.clear();
-                                }
-                            }
-                        }
-                    }
-                    if (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                        || ui.button("Run").clicked()
-                    {
-                        let cmd = std::mem::take(&mut self.console_input);
-                        self.history_cursor = None;
-                        if !cmd.trim().is_empty() {
-                            execute_now = Some(cmd);
-                        }
-                    }
                     if ui
-                        .small_button("Ctrl+K")
-                        .on_hover_text("Open Command Palette")
+                        .add(btn)
+                        .on_hover_text(format!(
+                            "{}\n\nCuándo usarla: {}\nFlujo: {}",
+                            meta.what_it_does, meta.when_to_use, meta.io_summary
+                        ))
                         .clicked()
                     {
-                        self.palette_open = true;
-                        self.palette_query.clear();
-                    }
-                });
-                if !suggestions.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.small("[TAB]:");
-                        for item in suggestions.iter().take(5) {
-                            if ui
-                                .small_button(&item.display_label)
-                                .on_hover_text(item.description)
-                                .clicked()
-                            {
-                                self.console_input = item.insert_text.clone();
-                            }
+                        self.workspace.toggle(meta.id);
+                        if meta.id == MiniAppId::DockingPockets
+                            && self.workspace.open_apps.contains(&MiniAppId::DockingPockets)
+                        {
+                            self.ensure_grid_box_visible();
                         }
-                    });
+                    }
                 }
-                if let Some(cmd) = execute_now {
-                    self.run_dsl(&cmd);
+                ui.separator();
+                let box_active = self.active_grid_box().is_some();
+                if ui
+                    .small_button(if box_active {
+                        "📦 Caja 3D: ON"
+                    } else {
+                        "📦 Mostrar Caja 3D"
+                    })
+                    .on_hover_text(
+                        "Muestra/oculta la Caja de Selección 3D de Docking en el visor (clic sobre la caja abre DockCraft)",
+                    )
+                    .clicked()
+                {
+                    if box_active {
+                        self.show_gridbox_3d = false;
+                        if let Some(ref mut vd) = self.session.viewdock {
+                            vd.show_grid_box = false;
+                        }
+                    } else {
+                        self.ensure_grid_box_visible();
+                    }
+                }
+                if ui
+                    .small_button(if self.workspace.left_panel_floating {
+                        "📌 Modelos"
+                    } else {
+                        "🪟 Flotar Modelos"
+                    })
+                    .on_hover_text("Alterna el panel de Modelos y Estilos entre acoplado o ventana flotante móvil")
+                    .clicked()
+                {
+                    self.workspace.left_panel_floating = !self.workspace.left_panel_floating;
+                    self.workspace.show_left_panel = true;
+                }
+                if ui
+                    .small_button(if self.workspace.console_panel_floating {
+                        "📌 Consola"
+                    } else {
+                        "🪟 Flotar Consola"
+                    })
+                    .on_hover_text("Alterna la barra de Secuencia y Consola entre acoplada o ventana flotante móvil")
+                    .clicked()
+                {
+                    self.workspace.console_panel_floating = !self.workspace.console_panel_floating;
+                    self.workspace.show_console_panel = true;
                 }
             });
+        });
+
+        // Bottom Dock (or Detachable Movable Window): Sequence Strip + Trajectory Scrubber + Command Console
+        if self.workspace.show_console_panel {
+            if self.workspace.console_panel_floating {
+                let mut open = self.workspace.show_console_panel;
+                egui::Window::new("⌨ Secuencia, Trayectoria y Consola DSL")
+                    .open(&mut open)
+                    .movable(true)
+                    .resizable(true)
+                    .collapsible(true)
+                    .default_size([760.0, 230.0])
+                    .min_size([380.0, 150.0])
+                    .show(ctx, |ui| self.ui_bottom_console_contents(ui));
+                self.workspace.show_console_panel = open;
+            } else {
+                egui::TopBottomPanel::bottom("biomol_bottom")
+                    .resizable(true)
+                    .default_height(145.0)
+                    .max_height(460.0)
+                    .show(ctx, |ui| self.ui_bottom_console_contents(ui));
+            }
+        }
 
         // Unified `Ctrl+K` Command Palette Modal (driven by `biomol_script::COMMAND_REGISTRY`)
         if self.palette_open {
@@ -1116,358 +1213,82 @@ impl eframe::App for BiomolCraftApp {
             }
         }
 
-        // Left Panel: Multi-Model Panel (#1..#N), Online Fetch, Representations, Colors, Side View & Scenes
-        egui::SidePanel::left("biomol_scene_tree")
-            .resizable(true)
-            .default_width(270.0)
-            .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.heading("Models & Fetch");
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.open_path_input)
-                                .desired_width(142.0),
-                        );
-                        if ui.small_button("Open").clicked() {
-                            let p = self.open_path_input.clone();
-                            self.run_dsl(&format!("open {p} replace"));
-                        }
-                        if ui.small_button("+Add").clicked() {
-                            let p = self.open_path_input.clone();
-                            self.run_dsl(&format!("open {p} add"));
+        // Left Panel (or Detachable Movable Window): Multi-Model Panel, Fetch, Styles & Scenes
+        if self.workspace.show_left_panel {
+            if self.workspace.left_panel_floating {
+                let mut open = self.workspace.show_left_panel;
+                egui::Window::new("🧩 Modelos, Estilos y Escenas")
+                    .open(&mut open)
+                    .movable(true)
+                    .resizable(true)
+                    .collapsible(true)
+                    .default_size([320.0, 620.0])
+                    .min_size([250.0, 280.0])
+                    .show(ctx, |ui| self.ui_left_scene_panel(ui));
+                self.workspace.show_left_panel = open;
+            } else {
+                egui::SidePanel::left("biomol_scene_tree")
+                    .resizable(true)
+                    .default_width(265.0)
+                    .max_width(540.0)
+                    .show(ctx, |ui| self.ui_left_scene_panel(ui));
+            }
+        }
+
+        // Optional Classic Right Dockable Panel (hidden by default so floating Mini-Apps shine)
+        if self.workspace.show_classic_right_panel {
+            egui::SidePanel::right("biomol_modules_panel")
+                .resizable(true)
+                .default_width(420.0)
+                .max_width(900.0)
+                .show(ctx, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (t, lbl) in [
+                            (RightModuleTab::ViewDockX, "ViewDockX"),
+                            (RightModuleTab::Measure, "Measure"),
+                            (RightModuleTab::RamaAgg, "Rama / Agg"),
+                            (RightModuleTab::MsaPae, "MSA / PAE"),
+                            (RightModuleTab::MovieMorph, "Movie / Morph"),
+                            (RightModuleTab::SymGlycans, "Sym / SNFG"),
+                            (RightModuleTab::Modeling, "Model 3D"),
+                            (RightModuleTab::Physics, "Physics"),
+                            (RightModuleTab::CryoEm, "Cryo-EM"),
+                            (RightModuleTab::Antibodies, "Ab / VHH"),
+                            (RightModuleTab::NcRnaMrna, "ncRNA/mRNA"),
+                            (RightModuleTab::Enzymes, "Enzymes"),
+                            (RightModuleTab::AdcPk, "ADC / PK"),
+                            (RightModuleTab::DeNovo, "De Novo"),
+                            (RightModuleTab::ProteinDesign, "ProteinDesign"),
+                            (RightModuleTab::SuitePlugins, "Suite/Plugins"),
+                            (RightModuleTab::Evidence, "Evidence"),
+                        ] {
+                            ui.selectable_value(&mut self.right_tab, t, lbl);
                         }
                     });
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.fetch_id_input)
-                                .desired_width(165.0)
-                                .hint_text("1N8Z | af:P04626 | pubchem:2244"),
-                        );
-                        if ui.small_button("Fetch").clicked() {
-                            let id = self.fetch_id_input.clone();
-                            self.run_dsl(&format!("fetch {id}"));
-                        }
+                    ui.separator();
+                    egui::ScrollArea::vertical().show(ui, |ui| match self.right_tab {
+                        RightModuleTab::ViewDockX => self.ui_viewdockx_module(ui),
+                        RightModuleTab::Measure => self.ui_measure_module(ui),
+                        RightModuleTab::RamaAgg => self.ui_rama_agg_module(ui),
+                        RightModuleTab::MsaPae => self.ui_msa_pae_module(ui),
+                        RightModuleTab::MovieMorph => self.ui_movie_morph_module(ui),
+                        RightModuleTab::SymGlycans => self.ui_sym_glycans_module(ui),
+                        RightModuleTab::Modeling => self.ui_modeling_module(ui),
+                        RightModuleTab::Physics => self.ui_physics_module(ui),
+                        RightModuleTab::CryoEm => self.ui_cryoem_module(ui),
+                        RightModuleTab::Antibodies => self.ui_antibody_module(ui),
+                        RightModuleTab::NcRnaMrna => self.ui_ncrna_module(ui),
+                        RightModuleTab::Enzymes => self.ui_enzyme_module(ui),
+                        RightModuleTab::AdcPk => self.ui_adc_pk_module(ui),
+                        RightModuleTab::DeNovo => self.ui_denovo_module(ui),
+                        RightModuleTab::ProteinDesign => self.ui_protein_design_module(ui),
+                        RightModuleTab::SuitePlugins => self.ui_suite_plugins_module(ui),
+                        RightModuleTab::Evidence => self.ui_evidence_panel(ui),
                     });
-
-                    ui.separator();
-                    ui.strong(format!("Model Panel ({})", self.session.models.len()));
-                    let mut toggle_vis: Option<(usize, bool)> = None;
-                    let mut set_active: Option<usize> = None;
-                    let mut focus_idx: Option<usize> = None;
-                    let mut close_id: Option<u32> = None;
-                    for (idx, m) in self.session.models.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            let mut v = m.visible;
-                            if ui.checkbox(&mut v, "").changed() {
-                                toggle_vis = Some((idx, v));
-                            }
-                            let is_act = idx == self.session.active_model_idx;
-                            if ui
-                                .selectable_label(is_act, format!("#{} {}", m.model_id, m.name))
-                                .clicked()
-                            {
-                                set_active = Some(idx);
-                            }
-                            if ui.small_button("◎").on_hover_text("Focus camera").clicked() {
-                                focus_idx = Some(idx);
-                            }
-                            if ui.small_button("×").on_hover_text("Close model").clicked() {
-                                close_id = Some(m.model_id);
-                            }
-                        });
-                    }
-                    if let Some((i, v)) = toggle_vis
-                        && let Some(m) = self.session.models.get_mut(i)
-                    {
-                        m.visible = v;
-                        self.session.dirty_geometry = true;
-                        self.sync_viewport_scene();
-                    }
-                    if let Some(i) = set_active
-                        && let Some(m) = self.session.models.get(i)
-                    {
-                        let mid = m.model_id;
-                        self.run_dsl(&format!("active #{mid}"));
-                    }
-                    if let Some(i) = focus_idx
-                        && let Some(m) = self.session.models.get(i)
-                    {
-                        let mol_clone = m.molecule.clone();
-                        self.session.camera.focus_on_biomolecule(&mol_clone);
-                    }
-                    if let Some(mid) = close_id {
-                        self.run_dsl(&format!("close #{mid}"));
-                    }
-
-                    ui.separator();
-                    ui.strong("Representation (Active Model)");
-                    for r in [
-                        RepresentationKind::Cartoon,
-                        RepresentationKind::Putty,
-                        RepresentationKind::NucleicLadder,
-                        RepresentationKind::Sticks,
-                        RepresentationKind::Spheres,
-                        RepresentationKind::Surface,
-                    ] {
-                        if ui
-                            .selectable_value(
-                                &mut self.session.render_opts.representation,
-                                r,
-                                r.label(),
-                            )
-                            .clicked()
-                        {
-                            self.session.dirty_geometry = true;
-                            self.sync_viewport_scene();
-                        }
-                    }
-                    ui.add_space(4.0);
-                    ui.strong("Color By");
-                    for c in [
-                        ColorScheme::Chain,
-                        ColorScheme::SecondaryStructure,
-                        ColorScheme::Rainbow,
-                        ColorScheme::Nucleotide,
-                        ColorScheme::ElementCpk,
-                        ColorScheme::CrystallographicBfactor,
-                        ColorScheme::BfactorPlddt,
-                        ColorScheme::Sap3D,
-                        ColorScheme::ElectrostaticEsp,
-                        ColorScheme::LipophilicityMlp,
-                    ] {
-                        if ui
-                            .selectable_value(
-                                &mut self.session.render_opts.color_scheme,
-                                c,
-                                c.label(),
-                            )
-                            .clicked()
-                        {
-                            self.session.render_opts.residue_colors.clear();
-                            self.session.dirty_geometry = true;
-                            self.sync_viewport_scene();
-                        }
-                    }
-                    ui.add_space(4.0);
-                    if ui
-                        .checkbox(
-                            &mut self.session.render_opts.show_surface_shell,
-                            "Smooth SES Surface Mesh",
-                        )
-                        .changed()
-                        || ui
-                            .checkbox(
-                                &mut self.session.render_opts.surface_wireframe,
-                                "Wireframe Mesh (isomesh)",
-                            )
-                            .changed()
-                        || ui
-                            .checkbox(
-                                &mut self.session.render_opts.show_rna_base_pairs,
-                                "3D RNA Base-Pair Rungs",
-                            )
-                            .changed()
-                        || ui
-                            .checkbox(
-                                &mut self.session.render_opts.show_silhouettes,
-                                "ChimeraX Depth Silhouettes",
-                            )
-                            .changed()
-                        || ui
-                            .checkbox(
-                                &mut self.session.render_opts.show_snfg_glycans,
-                                "3D SNFG Glycans (NAG/MAN/FUC)",
-                            )
-                            .changed()
-                        || ui
-                            .checkbox(
-                                &mut self.session.render_opts.show_unit_cell,
-                                "Unit Cell Box (CRYST1)",
-                            )
-                            .changed()
-                    {
-                        self.session.dirty_geometry = true;
-                        self.sync_viewport_scene();
-                    }
-
-                    ui.separator();
-                    egui::CollapsingHeader::new("Side View (Clip · SSAO · Lighting)")
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            let mut changed = false;
-                            ui.horizontal(|ui| {
-                                ui.label("Light:");
-                                egui::ComboBox::from_id_salt("lighting_preset_cb")
-                                    .selected_text(self.session.render_opts.lighting.label())
-                                    .show_ui(ui, |ui| {
-                                        for lp in [
-                                            LightingPreset::Soft,
-                                            LightingPreset::PublicationWhite,
-                                            LightingPreset::Studio,
-                                            LightingPreset::Full,
-                                            LightingPreset::Flat,
-                                        ] {
-                                            if ui
-                                                .selectable_value(
-                                                    &mut self.session.render_opts.lighting,
-                                                    lp,
-                                                    lp.label(),
-                                                )
-                                                .clicked()
-                                            {
-                                                changed = true;
-                                            }
-                                        }
-                                    });
-                            });
-                            changed |= ui
-                                .add(
-                                    egui::Slider::new(
-                                        &mut self.session.render_opts.ssao_strength,
-                                        0.0..=1.0,
-                                    )
-                                    .text("SSAO"),
-                                )
-                                .changed();
-                            changed |= ui
-                                .add(
-                                    egui::Slider::new(
-                                        &mut self.session.render_opts.shadow_strength,
-                                        0.0..=1.0,
-                                    )
-                                    .text("Shadows"),
-                                )
-                                .changed();
-                            changed |= ui
-                                .add(
-                                    egui::Slider::new(
-                                        &mut self.session.render_opts.surface_alpha,
-                                        0.2..=1.0,
-                                    )
-                                    .text("Surf α"),
-                                )
-                                .changed();
-                            ui.checkbox(
-                                &mut self.session.camera.clip_slab_enabled,
-                                "Enable Near/Far Clip Slab",
-                            );
-                            if self.session.camera.clip_slab_enabled {
-                                ui.add(
-                                    egui::Slider::new(
-                                        &mut self.session.camera.clip_near_a,
-                                        1.0..=100.0,
-                                    )
-                                    .text("Front Å"),
-                                );
-                                ui.add(
-                                    egui::Slider::new(
-                                        &mut self.session.camera.clip_far_a,
-                                        1.0..=120.0,
-                                    )
-                                    .text("Back Å"),
-                                );
-                            }
-                            if changed {
-                                self.session.dirty_geometry = true;
-                                self.sync_viewport_scene();
-                            }
-                        });
-
-                    ui.separator();
-                    egui::CollapsingHeader::new("Scenes (F1–F6 · Shift+Fn Save)")
-                        .default_open(false)
-                        .show(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                for s in ["f1", "f2", "f3", "f4", "f5", "f6"] {
-                                    let exists = self.session.scenes.contains_key(s);
-                                    let lbl = if exists {
-                                        format!("● {}", s.to_uppercase())
-                                    } else {
-                                        s.to_uppercase()
-                                    };
-                                    if ui.small_button(lbl).clicked() {
-                                        if exists {
-                                            self.run_dsl(&format!("scene recall {s}"));
-                                        } else {
-                                            self.run_dsl(&format!("scene save {s}"));
-                                        }
-                                    }
-                                }
-                            });
-                        });
-
-                    ui.separator();
-                    if let Some(mol) = self.session.active_molecule() {
-                        ui.strong(format!("Chains ({})", mol.chains.len()));
-                        for ch in &mol.chains {
-                            let badge = match ch.dominant_class {
-                                ResidueClass::Protein => "[PROT]",
-                                ResidueClass::Rna => "[RNA]",
-                                ResidueClass::Dna => "[DNA]",
-                                ResidueClass::Ligand => "[LIG]",
-                                ResidueClass::Ion => "[ION]",
-                                ResidueClass::Water => "[WAT]",
-                            };
-                            ui.small(format!(
-                                "{badge} Chain {} — {} res",
-                                ch.id,
-                                ch.residues.len()
-                            ));
-                        }
-                    }
                 });
-            });
+        }
 
-        // Right Dockable Biomolecular Module Panel
-        egui::SidePanel::right("biomol_modules_panel")
-            .resizable(true)
-            .default_width(360.0)
-            .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for (t, lbl) in [
-                        (RightModuleTab::ViewDockX, "ViewDockX"),
-                        (RightModuleTab::Measure, "Measure"),
-                        (RightModuleTab::RamaAgg, "Rama / Agg"),
-                        (RightModuleTab::MsaPae, "MSA / PAE"),
-                        (RightModuleTab::MovieMorph, "Movie / Morph"),
-                        (RightModuleTab::SymGlycans, "Sym / SNFG"),
-                        (RightModuleTab::Modeling, "Model 3D"),
-                        (RightModuleTab::Physics, "Physics"),
-                        (RightModuleTab::CryoEm, "Cryo-EM"),
-                        (RightModuleTab::Antibodies, "Ab / VHH"),
-                        (RightModuleTab::NcRnaMrna, "ncRNA/mRNA"),
-                        (RightModuleTab::Enzymes, "Enzymes"),
-                        (RightModuleTab::AdcPk, "ADC / PK"),
-                        (RightModuleTab::DeNovo, "De Novo"),
-                        (RightModuleTab::SuitePlugins, "Suite/Plugins"),
-                        (RightModuleTab::Evidence, "Evidence"),
-                    ] {
-                        ui.selectable_value(&mut self.right_tab, t, lbl);
-                    }
-                });
-                ui.separator();
-                egui::ScrollArea::vertical().show(ui, |ui| match self.right_tab {
-                    RightModuleTab::ViewDockX => self.ui_viewdockx_module(ui),
-                    RightModuleTab::Measure => self.ui_measure_module(ui),
-                    RightModuleTab::RamaAgg => self.ui_rama_agg_module(ui),
-                    RightModuleTab::MsaPae => self.ui_msa_pae_module(ui),
-                    RightModuleTab::MovieMorph => self.ui_movie_morph_module(ui),
-                    RightModuleTab::SymGlycans => self.ui_sym_glycans_module(ui),
-                    RightModuleTab::Modeling => self.ui_modeling_module(ui),
-                    RightModuleTab::Physics => self.ui_physics_module(ui),
-                    RightModuleTab::CryoEm => self.ui_cryoem_module(ui),
-                    RightModuleTab::Antibodies => self.ui_antibody_module(ui),
-                    RightModuleTab::NcRnaMrna => self.ui_ncrna_module(ui),
-                    RightModuleTab::Enzymes => self.ui_enzyme_module(ui),
-                    RightModuleTab::AdcPk => self.ui_adc_pk_module(ui),
-                    RightModuleTab::DeNovo => self.ui_denovo_module(ui),
-                    RightModuleTab::ProteinDesign => self.ui_protein_design_module(ui),
-                    RightModuleTab::SuitePlugins => self.ui_suite_plugins_module(ui),
-                    RightModuleTab::Evidence => self.ui_evidence_panel(ui),
-                });
-            });
-
-        // Center Primary 3D GPU Biomolecular Viewport (PCF Soft Shadows + SSAO + Drag-to-Sculpt + HUD)
+        // Center Primary 3D GPU Biomolecular Viewport (PCF Soft Shadows + SSAO + Drag-to-Sculpt + Clickable 3D Docking GridBox + HUD)
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
@@ -1484,6 +1305,18 @@ impl eframe::App for BiomolCraftApp {
                 );
                 // Paint live 3D/2D Labels, Color Key Legend & Calibrated Scale Bar directly over GPU viewport!
                 self.paint_viewport_hud(ui, resp.rect);
+
+                // Paint glowing 3D Docking GridBox wireframe & handle direct click -> open DockCraft window!
+                let clicked_pos = if resp.clicked() && self.pick_mode == PickMode::Inspect {
+                    resp.interact_pointer_pos()
+                } else {
+                    None
+                };
+                let opened_dockcraft_from_box =
+                    self.paint_docking_gridbox_overlay(ui, resp.rect, clicked_pos);
+                if opened_dockcraft_from_box {
+                    self.open_dockcraft_gui_with_box();
+                }
 
                 // Interactive Mouse 3D Drag-to-Sculpt (Shift + Left-Drag or SculptDrag mode)
                 if sculpt_drag_active
@@ -1551,7 +1384,8 @@ impl eframe::App for BiomolCraftApp {
                     self.console_log.push(self.sculpt_last_feedback.clone());
                 }
 
-                if resp.clicked()
+                if !opened_dockcraft_from_box
+                    && resp.clicked()
                     && let Some(pos) = resp.interact_pointer_pos()
                     && let Some(mol) = self.session.active_molecule()
                 {
@@ -1622,36 +1456,1162 @@ impl eframe::App for BiomolCraftApp {
                     }
                 }
             });
+
+        // Render all open movable, resizable & expandable Floating Mini-Applications above the 3D canvas!
+        self.render_floating_mini_apps(ctx);
     }
 }
 
 impl BiomolCraftApp {
-    fn ui_viewdockx_module(&mut self, ui: &mut egui::Ui) {
-        ui.heading("ViewDockX · DockCraft Craft Link v1");
-        ui.horizontal(|ui| {
-            if ui.button("Fit GridBox to Selection").clicked() {
-                self.run_dsl("gridbox from_selection 5.0");
+    fn ui_left_scene_panel(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.heading("Modelos y Carga");
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.open_path_input)
+                        .desired_width((ui.available_width() - 96.0).max(110.0)),
+                );
+                if ui.small_button("Open").clicked() {
+                    let p = self.open_path_input.clone();
+                    self.run_dsl(&format!("open {p} replace"));
+                }
+                if ui.small_button("+Add").clicked() {
+                    let p = self.open_path_input.clone();
+                    self.run_dsl(&format!("open {p} add"));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.fetch_id_input)
+                        .desired_width((ui.available_width() - 56.0).max(130.0))
+                        .hint_text("1N8Z | af:P04626 | pubchem:2244"),
+                );
+                if ui.small_button("Fetch").clicked() {
+                    let id = self.fetch_id_input.clone();
+                    self.run_dsl(&format!("fetch {id}"));
+                }
+            });
+
+            ui.separator();
+            ui.strong(format!("Modelos activos ({})", self.session.models.len()));
+            let mut toggle_vis: Option<(usize, bool)> = None;
+            let mut set_active: Option<usize> = None;
+            let mut focus_idx: Option<usize> = None;
+            let mut close_id: Option<u32> = None;
+            for (idx, m) in self.session.models.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let mut v = m.visible;
+                    if ui.checkbox(&mut v, "").changed() {
+                        toggle_vis = Some((idx, v));
+                    }
+                    let is_act = idx == self.session.active_model_idx;
+                    if ui
+                        .selectable_label(is_act, format!("#{} {}", m.model_id, m.name))
+                        .clicked()
+                    {
+                        set_active = Some(idx);
+                    }
+                    if ui.small_button("◎").on_hover_text("Enfocar cámara").clicked() {
+                        focus_idx = Some(idx);
+                    }
+                    if ui.small_button("×").on_hover_text("Cerrar modelo").clicked() {
+                        close_id = Some(m.model_id);
+                    }
+                });
             }
-            if ui.button("Dock Here in DockCraft").clicked() {
-                self.dock_here_in_dockcraft();
+            if let Some((i, v)) = toggle_vis
+                && let Some(m) = self.session.models.get_mut(i)
+            {
+                m.visible = v;
+                self.session.dirty_geometry = true;
+                self.sync_viewport_scene();
+            }
+            if let Some(i) = set_active
+                && let Some(m) = self.session.models.get(i)
+            {
+                let mid = m.model_id;
+                self.run_dsl(&format!("active #{mid}"));
+            }
+            if let Some(i) = focus_idx
+                && let Some(m) = self.session.models.get(i)
+            {
+                let mol_clone = m.molecule.clone();
+                self.session.camera.focus_on_biomolecule(&mol_clone);
+            }
+            if let Some(mid) = close_id {
+                self.run_dsl(&format!("close #{mid}"));
+            }
+
+            ui.separator();
+            ui.strong("Representación 3D");
+            for r in [
+                RepresentationKind::Cartoon,
+                RepresentationKind::Putty,
+                RepresentationKind::NucleicLadder,
+                RepresentationKind::Sticks,
+                RepresentationKind::Spheres,
+                RepresentationKind::Surface,
+            ] {
+                if ui
+                    .selectable_value(&mut self.session.render_opts.representation, r, r.label())
+                    .clicked()
+                {
+                    self.session.dirty_geometry = true;
+                    self.sync_viewport_scene();
+                }
+            }
+
+            ui.separator();
+            ui.strong("Colorear por");
+            for c in [
+                ColorScheme::Chain,
+                ColorScheme::SecondaryStructure,
+                ColorScheme::Rainbow,
+                ColorScheme::Nucleotide,
+                ColorScheme::ElementCpk,
+                ColorScheme::CrystallographicBfactor,
+                ColorScheme::BfactorPlddt,
+                ColorScheme::Sap3D,
+                ColorScheme::ElectrostaticEsp,
+                ColorScheme::LipophilicityMlp,
+            ] {
+                if ui
+                    .selectable_value(&mut self.session.render_opts.color_scheme, c, c.label())
+                    .clicked()
+                {
+                    self.session.render_opts.residue_colors.clear();
+                    self.session.dirty_geometry = true;
+                    self.sync_viewport_scene();
+                }
+            }
+            ui.add_space(4.0);
+            if ui
+                .checkbox(
+                    &mut self.session.render_opts.show_surface_shell,
+                    "Superficie SES suave",
+                )
+                .changed()
+                || ui
+                    .checkbox(
+                        &mut self.session.render_opts.surface_wireframe,
+                        "Malla Wireframe (isomesh)",
+                    )
+                    .changed()
+                || ui
+                    .checkbox(
+                        &mut self.session.render_opts.show_rna_base_pairs,
+                        "Pares de bases RNA 3D",
+                    )
+                    .changed()
+                || ui
+                    .checkbox(
+                        &mut self.session.render_opts.show_silhouettes,
+                        "Siluetas ChimeraX",
+                    )
+                    .changed()
+                || ui
+                    .checkbox(
+                        &mut self.session.render_opts.show_snfg_glycans,
+                        "Glicanos 3D SNFG",
+                    )
+                    .changed()
+                || ui
+                    .checkbox(
+                        &mut self.session.render_opts.show_unit_cell,
+                        "Celda unidad (CRYST1)",
+                    )
+                    .changed()
+            {
+                self.session.dirty_geometry = true;
+                self.sync_viewport_scene();
+            }
+
+            ui.separator();
+            egui::CollapsingHeader::new("Iluminación, Sombras y Planos")
+                .default_open(false)
+                .show(ui, |ui| {
+                    let mut changed = false;
+                    ui.horizontal(|ui| {
+                        ui.label("Luz:");
+                        egui::ComboBox::from_id_salt("lighting_preset_cb")
+                            .selected_text(self.session.render_opts.lighting.label())
+                            .show_ui(ui, |ui| {
+                                for lp in [
+                                    LightingPreset::Soft,
+                                    LightingPreset::PublicationWhite,
+                                    LightingPreset::Studio,
+                                    LightingPreset::Full,
+                                    LightingPreset::Flat,
+                                ] {
+                                    if ui
+                                        .selectable_value(
+                                            &mut self.session.render_opts.lighting,
+                                            lp,
+                                            lp.label(),
+                                        )
+                                        .clicked()
+                                    {
+                                        changed = true;
+                                    }
+                                }
+                            });
+                    });
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(
+                                &mut self.session.render_opts.ssao_strength,
+                                0.0..=1.0,
+                            )
+                            .text("SSAO"),
+                        )
+                        .changed();
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(
+                                &mut self.session.render_opts.shadow_strength,
+                                0.0..=1.0,
+                            )
+                            .text("Sombras"),
+                        )
+                        .changed();
+                    changed |= ui
+                        .add(
+                            egui::Slider::new(
+                                &mut self.session.render_opts.surface_alpha,
+                                0.2..=1.0,
+                            )
+                            .text("Surf α"),
+                        )
+                        .changed();
+                    ui.checkbox(
+                        &mut self.session.camera.clip_slab_enabled,
+                        "Planos Near/Far",
+                    );
+                    if self.session.camera.clip_slab_enabled {
+                        ui.add(
+                            egui::Slider::new(&mut self.session.camera.clip_near_a, 1.0..=100.0)
+                                .text("Front Å"),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut self.session.camera.clip_far_a, 1.0..=120.0)
+                                .text("Back Å"),
+                        );
+                    }
+                    if changed {
+                        self.session.dirty_geometry = true;
+                        self.sync_viewport_scene();
+                    }
+                });
+
+            ui.separator();
+            egui::CollapsingHeader::new("Escenas guardadas (F1–F6)")
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for s in ["f1", "f2", "f3", "f4", "f5", "f6"] {
+                            let exists = self.session.scenes.contains_key(s);
+                            let lbl = if exists {
+                                format!("● {}", s.to_uppercase())
+                            } else {
+                                s.to_uppercase()
+                            };
+                            if ui.small_button(lbl).clicked() {
+                                if exists {
+                                    self.run_dsl(&format!("scene recall {s}"));
+                                } else {
+                                    self.run_dsl(&format!("scene save {s}"));
+                                }
+                            }
+                        }
+                    });
+                });
+
+            ui.separator();
+            if let Some(mol) = self.session.active_molecule() {
+                ui.strong(format!("Cadenas ({})", mol.chains.len()));
+                for ch in &mol.chains {
+                    let badge = match ch.dominant_class {
+                        ResidueClass::Protein => "[PROT]",
+                        ResidueClass::Rna => "[RNA]",
+                        ResidueClass::Dna => "[DNA]",
+                        ResidueClass::Ligand => "[LIG]",
+                        ResidueClass::Ion => "[ION]",
+                        ResidueClass::Water => "[WAT]",
+                    };
+                    ui.small(format!(
+                        "{badge} Chain {} — {} res",
+                        ch.id,
+                        ch.residues.len()
+                    ));
+                }
             }
         });
+    }
+
+    fn ui_bottom_console_contents(&mut self, ui: &mut egui::Ui) {
+        let mut click_target: Option<(char, i32, char)> = None;
+        let mut requested_frame: Option<usize> = None;
+        if let Some(mol) = self.session.active_molecule() {
+            ui.horizontal(|ui| {
+                ui.strong("Secuencia:");
+                if mol.frames.len() > 1 {
+                    let play_lbl = if self.playing_trajectory {
+                        "⏸ Pausa"
+                    } else {
+                        "▶ Play"
+                    };
+                    if ui.small_button(play_lbl).clicked() {
+                        self.playing_trajectory = !self.playing_trajectory;
+                        self.last_frame_tick = Instant::now();
+                    }
+                    let mut cur = mol.active_frame;
+                    let max_f = mol.frames.len().saturating_sub(1);
+                    if ui
+                        .add(egui::Slider::new(&mut cur, 0..=max_f).text("Frame"))
+                        .changed()
+                    {
+                        requested_frame = Some(cur);
+                    }
+                    ui.label(format!("({}/{})", cur + 1, mol.frames.len()));
+                }
+                ui.small(&self.picked_atom_info);
+            });
+            egui::ScrollArea::horizontal()
+                .max_height(32.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for ch in &mol.chains {
+                            if !matches!(
+                                ch.dominant_class,
+                                ResidueClass::Protein | ResidueClass::Rna | ResidueClass::Dna
+                            ) {
+                                continue;
+                            }
+                            ui.colored_label(
+                                egui::Color32::from_rgb(56, 189, 248),
+                                format!("[{}]", ch.id),
+                            );
+                            for r in ch.residues.iter().take(140) {
+                                if matches!(
+                                    r.class,
+                                    ResidueClass::Protein | ResidueClass::Rna | ResidueClass::Dna
+                                ) && ui
+                                    .small_button(format!("{}", r.code))
+                                    .on_hover_text(format!("{}:{}{}", r.chain, r.res_name, r.res_seq))
+                                    .clicked()
+                                {
+                                    click_target = Some((r.chain, r.res_seq, r.code));
+                                }
+                            }
+                        }
+                    });
+                });
+        }
+        if let Some(f_idx) = requested_frame
+            && let Some(mol) = self.session.active_molecule_mut()
+        {
+            mol.set_active_frame(f_idx);
+            self.session.dirty_geometry = true;
+            self.sync_viewport_scene();
+        }
+        if let Some((c, rseq, code)) = click_target {
+            self.mut_chain = c.to_string();
+            self.mut_res_seq = rseq;
+            self.picked_atom_info = format!("Seleccionado {c}:{code}{rseq}");
+            self.run_dsl(&format!("select clicked, chain {c} and resi {rseq}"));
+        }
+
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .max_height(60.0)
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                for line in self.console_log.iter().rev().take(12).rev() {
+                    ui.monospace(line);
+                }
+            });
+        let mut execute_now: Option<String> = None;
+        let suggestions = if self.console_input.trim().is_empty() {
+            Vec::new()
+        } else {
+            autocomplete_dsl(&self.console_input)
+        };
         ui.horizontal(|ui| {
-            ui.label("Ligand SDF/SMI:");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.dock_ligand_input)
-                    .desired_width(210.0)
-                    .hint_text("optional path (empty = open DockCraft GUI)"),
+            ui.strong("DSL>");
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut self.console_input)
+                    .desired_width((ui.available_width() - 125.0).max(160.0))
+                    .hint_text("[TAB] autocompletar · ↑/↓ historial · Ctrl+K paleta"),
+            );
+            if resp.has_focus() {
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab))
+                    && let Some(first) = suggestions.first()
+                {
+                    self.console_input = first.insert_text.clone();
+                }
+                let hlen = self.session.command_history.len();
+                if hlen > 0 {
+                    if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                        let next = match self.history_cursor {
+                            None => hlen - 1,
+                            Some(0) => 0,
+                            Some(idx) => idx - 1,
+                        };
+                        self.history_cursor = Some(next);
+                        self.console_input = self.session.command_history[next].clone();
+                    } else if ui.input(|i| i.key_pressed(egui::Key::ArrowDown))
+                        && let Some(idx) = self.history_cursor
+                    {
+                        if idx + 1 < hlen {
+                            self.history_cursor = Some(idx + 1);
+                            self.console_input = self.session.command_history[idx + 1].clone();
+                        } else {
+                            self.history_cursor = None;
+                            self.console_input.clear();
+                        }
+                    }
+                }
+            }
+            if (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                || ui.button("Run").clicked()
+            {
+                let cmd = std::mem::take(&mut self.console_input);
+                self.history_cursor = None;
+                if !cmd.trim().is_empty() {
+                    execute_now = Some(cmd);
+                }
+            }
+            if ui.small_button("Ctrl+K").clicked() {
+                self.palette_open = true;
+                self.palette_query.clear();
+            }
+        });
+        if !suggestions.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.small("[TAB]:");
+                for item in suggestions.iter().take(5) {
+                    if ui
+                        .small_button(&item.display_label)
+                        .on_hover_text(item.description)
+                        .clicked()
+                    {
+                        self.console_input = item.insert_text.clone();
+                    }
+                }
+            });
+        }
+        if let Some(cmd) = execute_now {
+            self.run_dsl(&cmd);
+        }
+    }
+
+    /// Paint the glowing 3D Docking Selection Box (GridBox wireframe, corner handles, center target,
+    /// and clickable floating banner) directly on top of the 3D GPU viewport. Returns `true` if the
+    /// user clicked on the 3D box or its banner to open the DockCraft desktop window.
+    fn paint_docking_gridbox_overlay(
+        &self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        clicked_pos: Option<egui::Pos2>,
+    ) -> bool {
+        let Some(gb) = self.active_grid_box() else {
+            return false;
+        };
+        let painter = ui.painter_at(rect);
+        let w = rect.width().max(1.0) as u32;
+        let h = rect.height().max(1.0) as u32;
+        let [cx, cy, cz] = gb.center;
+        let [hx, hy, hz] = [gb.size[0] * 0.5, gb.size[1] * 0.5, gb.size[2] * 0.5];
+
+        let world_corners: [[f32; 3]; 8] = [
+            [(cx - hx) as f32, (cy - hy) as f32, (cz - hz) as f32],
+            [(cx + hx) as f32, (cy - hy) as f32, (cz - hz) as f32],
+            [(cx + hx) as f32, (cy + hy) as f32, (cz - hz) as f32],
+            [(cx - hx) as f32, (cy + hy) as f32, (cz - hz) as f32],
+            [(cx - hx) as f32, (cy - hy) as f32, (cz + hz) as f32],
+            [(cx + hx) as f32, (cy - hy) as f32, (cz + hz) as f32],
+            [(cx + hx) as f32, (cy + hy) as f32, (cz + hz) as f32],
+            [(cx - hx) as f32, (cy + hy) as f32, (cz + hz) as f32],
+        ];
+        let mut pts: [Option<egui::Pos2>; 8] = [None; 8];
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for (i, wc) in world_corners.iter().enumerate() {
+            if let Some((sx, sy, _)) = project_world_to_screen(&self.session.camera, *wc, w, h) {
+                let p = egui::pos2(rect.left() + sx, rect.top() + sy);
+                pts[i] = Some(p);
+                min_x = min_x.min(p.x);
+                max_x = max_x.max(p.x);
+                min_y = min_y.min(p.y);
+                max_y = max_y.max(p.y);
+            }
+        }
+        let center_2d = project_world_to_screen(
+            &self.session.camera,
+            [cx as f32, cy as f32, cz as f32],
+            w,
+            h,
+        )
+        .map(|(sx, sy, _)| egui::pos2(rect.left() + sx, rect.top() + sy));
+
+        if !min_x.is_finite() || !max_x.is_finite() {
+            return false;
+        }
+        let edges: [(usize, usize); 12] = [
+            (0, 1), (1, 2), (2, 3), (3, 0),
+            (4, 5), (5, 6), (6, 7), (7, 4),
+            (0, 4), (1, 5), (2, 6), (3, 7),
+        ];
+
+        let point_near_segment = |p: egui::Pos2, a: egui::Pos2, b: egui::Pos2| -> f32 {
+            let ab = b - a;
+            let len2 = ab.length_sq().max(1e-4);
+            let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+            let proj = a + ab * t;
+            p.distance(proj)
+        };
+
+        let hover_pos = ui.ctx().pointer_hover_pos();
+        let mut hovered_box = false;
+        if let Some(hp) = hover_pos {
+            if let Some(c2) = center_2d
+                && hp.distance(c2) <= 18.0
+            {
+                hovered_box = true;
+            }
+            for &(i, j) in &edges {
+                if let (Some(a), Some(b)) = (pts[i], pts[j])
+                    && point_near_segment(hp, a, b) <= 8.0
+                {
+                    hovered_box = true;
+                    break;
+                }
+            }
+        }
+
+        // Translucent box fill across projected bounding area so the selection region stands out clearly
+        let proj_rect = egui::Rect::from_min_max(
+            egui::pos2(min_x.max(rect.left()), min_y.max(rect.top())),
+            egui::pos2(max_x.min(rect.right()), max_y.min(rect.bottom())),
+        );
+        let fill_col = if hovered_box {
+            egui::Color32::from_rgba_unmultiplied(251, 191, 36, 28)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(34, 211, 238, 16)
+        };
+        painter.rect_filled(proj_rect, 4.0, fill_col);
+
+        let halo_col = if hovered_box {
+            egui::Color32::from_rgba_unmultiplied(251, 191, 36, 95)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(6, 182, 212, 85)
+        };
+        let wire_col = if hovered_box {
+            egui::Color32::from_rgb(253, 224, 71)
+        } else {
+            egui::Color32::from_rgb(34, 211, 238)
+        };
+        for &(i, j) in &edges {
+            if let (Some(a), Some(b)) = (pts[i], pts[j]) {
+                painter.line_segment([a, b], egui::Stroke::new(4.5_f32, halo_col));
+                painter.line_segment([a, b], egui::Stroke::new(2.0_f32, wire_col));
+            }
+        }
+        for p in pts.into_iter().flatten() {
+            painter.circle_filled(p, 4.0, wire_col);
+        }
+        if let Some(c2) = center_2d {
+            painter.circle_stroke(c2, 7.0, egui::Stroke::new(2.0_f32, wire_col));
+            painter.line_segment(
+                [egui::pos2(c2.x - 10.0, c2.y), egui::pos2(c2.x + 10.0, c2.y)],
+                egui::Stroke::new(1.5_f32, wire_col),
+            );
+            painter.line_segment(
+                [egui::pos2(c2.x, c2.y - 10.0), egui::pos2(c2.x, c2.y + 10.0)],
+                egui::Stroke::new(1.5_f32, wire_col),
+            );
+        }
+
+        // Clickable on-canvas floating action pill anchored right above the 3D GridBox
+        let pill_txt = format!(
+            "📦 Caja Docking ({:.0}×{:.0}×{:.0} Å) · Clic para abrir DockCraft",
+            gb.size[0], gb.size[1], gb.size[2]
+        );
+        let galley = painter.layout_no_wrap(
+            pill_txt,
+            egui::FontId::proportional(12.0),
+            egui::Color32::WHITE,
+        );
+        let pill_size = galley.size() + egui::vec2(18.0, 10.0);
+        let pill_x = ((min_x + max_x) * 0.5 - pill_size.x * 0.5)
+            .clamp(rect.left() + 8.0, (rect.right() - pill_size.x - 8.0).max(rect.left() + 8.0));
+        let pill_y = (min_y - pill_size.y - 8.0)
+            .clamp(rect.top() + 8.0, (rect.bottom() - pill_size.y - 8.0).max(rect.top() + 8.0));
+        let pill_rect = egui::Rect::from_min_size(egui::pos2(pill_x, pill_y), pill_size);
+        let pill_hovered = hover_pos.is_some_and(|hp| pill_rect.contains(hp));
+        let pill_bg = if pill_hovered || hovered_box {
+            egui::Color32::from_rgba_unmultiplied(180, 83, 9, 238)
+        } else {
+            egui::Color32::from_rgba_unmultiplied(14, 116, 144, 228)
+        };
+        painter.rect_filled(pill_rect, 7.0, pill_bg);
+        painter.rect_stroke(
+            pill_rect,
+            7.0,
+            egui::Stroke::new(1.4_f32, wire_col),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(
+            pill_rect.min + egui::vec2(9.0, 5.0),
+            galley,
+            egui::Color32::WHITE,
+        );
+
+        if pill_hovered || (self.click_box_opens_dockcraft && hovered_box) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+
+        if let Some(cp) = clicked_pos {
+            if pill_rect.contains(cp) {
+                return true;
+            }
+            if self.click_box_opens_dockcraft {
+                if let Some(c2) = center_2d
+                    && cp.distance(c2) <= 20.0
+                {
+                    return true;
+                }
+                for &(i, j) in &edges {
+                    if let (Some(a), Some(b)) = (pts[i], pts[j])
+                        && point_near_segment(cp, a, b) <= 9.0
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn run_tutorial_action(&mut self, track_idx: usize, step_idx: usize, action: TutorialAction) {
+        match action {
+            TutorialAction::RunDsl(cmds) => {
+                for c in cmds {
+                    self.run_dsl(c);
+                }
+                self.tutorial_state.mark_completed(
+                    track_idx,
+                    step_idx,
+                    "Paso ejecutado en el visor 3D. Observa el resultado y pulsa 'Siguiente paso'.".to_string(),
+                );
+            }
+            TutorialAction::OpenMiniApp { app, dsl } => {
+                self.workspace.open(app);
+                for c in dsl {
+                    self.run_dsl(c);
+                }
+                self.tutorial_state.mark_completed(
+                    track_idx,
+                    step_idx,
+                    format!(
+                        "Abierta la mini-app '{}' (puedes arrastrarla y estirarla libremente).",
+                        mini_app_meta(app).short_label
+                    ),
+                );
+            }
+            TutorialAction::ShowDockingBoxAndPockets => {
+                self.workspace.open(MiniAppId::DockingPockets);
+                self.run_dsl("pockets 6");
+                self.ensure_grid_box_visible();
+                self.tutorial_state.mark_completed(
+                    track_idx,
+                    step_idx,
+                    "Bolsillos detectados y Caja de Selección 3D visible en el visor. Haz clic sobre la caja para abrir DockCraft.".to_string(),
+                );
+            }
+            TutorialAction::RunDemoOligoDesign => {
+                self.workspace.open(MiniAppId::RnaStudio);
+                self.workspace
+                    .set_sub_tab(MiniAppId::RnaStudio, CompoundSubTab::Secondary);
+                if let Ok(rep) = design_oligos_from_mrna(
+                    &self.oligo_target_name,
+                    &self.oligo_mrna_seq,
+                    self.oligo_modality,
+                    &[],
+                    &self.oligo_organ,
+                    8,
+                ) {
+                    self.oligo_report = Some(rep);
+                }
+                self.tutorial_state.mark_completed(
+                    track_idx,
+                    step_idx,
+                    "Diseñados los top candidatos siRNA sobre el mRNA de MYC dentro de RNA Studio.".to_string(),
+                );
+            }
+            TutorialAction::LaunchDockCraftWithBox => {
+                self.ensure_grid_box_visible();
+                self.open_dockcraft_gui_with_box();
+                self.tutorial_state.mark_completed(
+                    track_idx,
+                    step_idx,
+                    "Lanzada la ventana de DockCraft con el receptor activo y la Caja 3D sincronizados.".to_string(),
+                );
+            }
+        }
+    }
+
+    fn ui_tutorials_miniapp(&mut self, ui: &mut egui::Ui) {
+        let tracks = built_in_tutorials();
+        if tracks.is_empty() {
+            return;
+        }
+        if self.tutorial_state.active_track_idx >= tracks.len() {
+            self.tutorial_state.active_track_idx = 0;
+        }
+        let t_idx = self.tutorial_state.active_track_idx;
+
+        ui.strong("Elige un tutorial interactivo:");
+        ui.horizontal_wrapped(|ui| {
+            for (idx, tr) in tracks.iter().enumerate() {
+                let done = self.tutorial_state.completed_in_track(idx, tr.steps.len());
+                let lbl = format!("{} ({}/{})", tr.title, done, tr.steps.len());
+                if ui
+                    .selectable_label(idx == t_idx, lbl)
+                    .on_hover_text(format!("Tutorial [{}]: {}", tr.id, tr.summary))
+                    .clicked()
+                {
+                    self.tutorial_state.active_track_idx = idx;
+                    self.tutorial_state.active_step_idx = 0;
+                }
+            }
+        });
+
+        let track = &tracks[self.tutorial_state.active_track_idx];
+        let total_steps = track.steps.len();
+        if self.tutorial_state.active_step_idx >= total_steps {
+            self.tutorial_state.active_step_idx = 0;
+        }
+        let s_idx = self.tutorial_state.active_step_idx;
+        let done_count = self
+            .tutorial_state
+            .completed_in_track(self.tutorial_state.active_track_idx, total_steps);
+        let progress = (done_count as f32) / (total_steps.max(1) as f32);
+
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.strong(track.title);
+            ui.small(format!("(~{} min)", track.duration_min));
+        });
+        ui.small(track.summary);
+        ui.add(
+            egui::ProgressBar::new(progress)
+                .text(format!("Progreso: {done_count} / {total_steps} pasos")),
+        );
+
+        ui.add_space(6.0);
+        // Step pills
+        ui.horizontal_wrapped(|ui| {
+            for (idx, st) in track.steps.iter().enumerate() {
+                let is_done = self
+                    .tutorial_state
+                    .completed_steps
+                    .contains(&(self.tutorial_state.active_track_idx, idx));
+                let tag = if is_done { "✓" } else { "•" };
+                if ui
+                    .selectable_label(idx == s_idx, format!("{tag} Paso {}: {}", idx + 1, st.title))
+                    .clicked()
+                {
+                    self.tutorial_state.active_step_idx = idx;
+                }
+            }
+        });
+
+        let step = track.steps[s_idx].clone();
+        ui.add_space(6.0);
+        egui::Frame::group(ui.style())
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.heading(format!("Paso {} de {}: {}", s_idx + 1, total_steps, step.title));
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Objetivo:").strong());
+                ui.label(step.objective);
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Qué observar en pantalla:").strong());
+                ui.label(step.what_to_look_at);
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    let run_btn = egui::Button::new(
+                        egui::RichText::new(step.action_label)
+                            .strong()
+                            .color(egui::Color32::WHITE),
+                    )
+                    .fill(egui::Color32::from_rgb(4, 120, 87));
+                    if ui.add(run_btn).clicked() {
+                        self.run_tutorial_action(
+                            self.tutorial_state.active_track_idx,
+                            s_idx,
+                            step.action.clone(),
+                        );
+                    }
+                    if let Some(app_id) = step.related_app
+                        && ui
+                            .button(format!("Abrir {}", mini_app_meta(app_id).short_label))
+                            .clicked()
+                    {
+                        self.workspace.open(app_id);
+                    }
+                });
+            });
+
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(s_idx > 0, egui::Button::new("← Paso anterior"))
+                .clicked()
+            {
+                self.tutorial_state.active_step_idx = s_idx.saturating_sub(1);
+            }
+            if ui
+                .add_enabled(s_idx + 1 < total_steps, egui::Button::new("Siguiente paso →"))
+                .clicked()
+            {
+                self.tutorial_state.active_step_idx = (s_idx + 1).min(total_steps - 1);
+            }
+        });
+        ui.add_space(4.0);
+        ui.colored_label(
+            egui::Color32::from_rgb(52, 211, 153),
+            &self.tutorial_state.last_feedback,
+        );
+    }
+
+    fn ui_oligo_designer_section(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Diseñador siRNA / ASO Gapmer desde mRNA (Dianas 'Undruggable')");
+        ui.small("Hace tiling automático del mRNA aplicando reglas Reynolds/Ui-Tei, accesibilidad Zuker MFE local y genera receta química lista para síntesis.");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Diana:");
+            ui.add(egui::TextEdit::singleline(&mut self.oligo_target_name).desired_width(130.0));
+            ui.label("Modalidad:");
+            ui.selectable_value(&mut self.oligo_modality, OligoModality::SiRna, "siRNA (21 nt)");
+            ui.selectable_value(
+                &mut self.oligo_modality,
+                OligoModality::AsoGapmer,
+                "ASO Gapmer (20 nt)",
+            );
+            ui.label("Órgano:");
+            for org in ["liver", "brain", "systemic"] {
+                if ui.selectable_label(self.oligo_organ == org, org).clicked() {
+                    self.oligo_organ = org.to_string();
+                }
+            }
+        });
+        ui.add(
+            egui::TextEdit::multiline(&mut self.oligo_mrna_seq)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY)
+                .code_editor(),
+        );
+        if ui
+            .button(
+                egui::RichText::new("▶ Diseñar candidatos siRNA / ASO ahora")
+                    .strong(),
+            )
+            .clicked()
+        {
+            match design_oligos_from_mrna(
+                &self.oligo_target_name,
+                &self.oligo_mrna_seq,
+                self.oligo_modality,
+                &[],
+                &self.oligo_organ,
+                8,
+            ) {
+                Ok(rep) => {
+                    self.status_line = format!(
+                        "Diseñados {} candidatos ({}) para {}",
+                        rep.candidates.len(),
+                        rep.modality.label(),
+                        rep.target_name
+                    );
+                    self.oligo_report = Some(rep);
+                }
+                Err(e) => {
+                    self.status_line = format!("Error en design-oligo: {e}");
+                }
+            }
+        }
+        if let Some(ref rep) = self.oligo_report {
+            ui.separator();
+            ui.strong(format!(
+                "{} — {} ventanas evaluadas · Top {} candidatos:",
+                rep.modality.label(),
+                rep.windows_evaluated,
+                rep.candidates.len()
+            ));
+            for c in &rep.candidates {
+                egui::Frame::group(ui.style())
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(8, 5))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(format!(
+                                "#{} · Score {:.1} · nt {}–{} · GC {:.1}% · Open {:.0}% · MFE {:.1}",
+                                c.rank,
+                                c.design_score,
+                                c.mrna_start_1based,
+                                c.mrna_end_1based,
+                                c.gc_percent,
+                                c.target_local_unpaired_pct,
+                                c.guide_self_mfe_kcal_mol
+                            ));
+                        });
+                        ui.monospace(format!("Antisentido 5'→3': {}", c.antisense_guide_5to3));
+                        ui.small(format!("Química síntesis: {}", c.chemical_modification_pattern));
+                        ui.small(format!("Entrega: {}", c.delivery_recommendation));
+                    });
+            }
+        }
+    }
+
+    fn render_floating_mini_apps(&mut self, ctx: &egui::Context) {
+        let open_list: Vec<MiniAppId> = self.workspace.open_apps.iter().copied().collect();
+        let screen = ctx.screen_rect();
+
+        for id in open_list {
+            let meta = mini_app_meta(id);
+            let mut is_open = true;
+            let is_expanded = self.workspace.expanded_apps.contains(&id);
+            let mut toggle_expand = false;
+
+            let default_x = (screen.left() + meta.default_offset[0])
+                .clamp(screen.left() + 24.0, (screen.right() - 420.0).max(screen.left() + 24.0));
+            let default_y = (screen.top() + meta.default_offset[1])
+                .clamp(screen.top() + 72.0, (screen.bottom() - 340.0).max(screen.top() + 72.0));
+            let mut win = egui::Window::new(meta.window_title)
+                .id(egui::Id::new(("miniapp_win", id)))
+                .open(&mut is_open)
+                .movable(true)
+                .resizable(true)
+                .collapsible(true)
+                .min_size(egui::vec2(380.0, 320.0))
+                .default_pos(egui::pos2(default_x, default_y))
+                .default_size(egui::vec2(meta.default_size[0], meta.default_size[1]));
+
+            if is_expanded {
+                win = win.fixed_size(egui::vec2(
+                    (screen.width() * 0.84).max(640.0),
+                    (screen.height() * 0.80).max(520.0),
+                ));
+            }
+
+            win.show(ctx, |ui| {
+                if render_mini_app_header(ui, meta, is_expanded) {
+                    toggle_expand = true;
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt(("miniapp_scroll", id))
+                    .show(ui, |ui| match id {
+                        MiniAppId::Tutorials => self.ui_tutorials_miniapp(ui),
+                        MiniAppId::DockingPockets => self.ui_viewdockx_module(ui),
+                        MiniAppId::BiologicsAbAdc => {
+                            let mut sub = self.workspace.sub_tab(id);
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut sub, CompoundSubTab::Primary, "Anticuerpos / VHH");
+                                ui.selectable_value(&mut sub, CompoundSubTab::Secondary, "ADC / Conjugados & PK");
+                            });
+                            self.workspace.set_sub_tab(id, sub);
+                            ui.separator();
+                            match sub {
+                                CompoundSubTab::Secondary => self.ui_adc_pk_module(ui),
+                                _ => self.ui_antibody_module(ui),
+                            }
+                        }
+                        MiniAppId::RnaStudio => {
+                            let mut sub = self.workspace.sub_tab(id);
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut sub, CompoundSubTab::Primary, "Plegado 2D ncRNA / mRNA / LNP");
+                                ui.selectable_value(&mut sub, CompoundSubTab::Secondary, "Diseñador siRNA / ASO desde mRNA");
+                            });
+                            self.workspace.set_sub_tab(id, sub);
+                            ui.separator();
+                            match sub {
+                                CompoundSubTab::Secondary => self.ui_oligo_designer_section(ui),
+                                _ => self.ui_ncrna_module(ui),
+                            }
+                        }
+                        MiniAppId::ProteinDesignLab => {
+                            let mut sub = self.workspace.sub_tab(id);
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut sub, CompoundSubTab::Primary, "Mutagénesis y Esculpido 3D");
+                                ui.selectable_value(&mut sub, CompoundSubTab::Secondary, "ProteinDesign (MPNN / GeneCraft)");
+                                ui.selectable_value(&mut sub, CompoundSubTab::Tertiary, "De Novo (RFdiffusion) & PPI Dock");
+                            });
+                            self.workspace.set_sub_tab(id, sub);
+                            ui.separator();
+                            match sub {
+                                CompoundSubTab::Secondary => self.ui_protein_design_module(ui),
+                                CompoundSubTab::Tertiary => self.ui_denovo_module(ui),
+                                CompoundSubTab::Primary => self.ui_modeling_module(ui),
+                            }
+                        }
+                        MiniAppId::PhysicsEnzymes => {
+                            let mut sub = self.workspace.sub_tab(id);
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut sub, CompoundSubTab::Primary, "Enzimas & DMS 20×L ΔΔG");
+                                ui.selectable_value(&mut sub, CompoundSubTab::Secondary, "Física: ANM · GB/SA · MD");
+                                ui.selectable_value(&mut sub, CompoundSubTab::Tertiary, "Mapas Cryo-EM (vop)");
+                            });
+                            self.workspace.set_sub_tab(id, sub);
+                            ui.separator();
+                            match sub {
+                                CompoundSubTab::Secondary => self.ui_physics_module(ui),
+                                CompoundSubTab::Tertiary => self.ui_cryoem_module(ui),
+                                CompoundSubTab::Primary => self.ui_enzyme_module(ui),
+                            }
+                        }
+                        MiniAppId::QualityCompare => {
+                            let mut sub = self.workspace.sub_tab(id);
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut sub, CompoundSubTab::Primary, "Ramachandran (φ/ψ) & Agregación 3D");
+                                ui.selectable_value(&mut sub, CompoundSubTab::Secondary, "MSA Sincronizado & Mapa PAE 2D");
+                            });
+                            self.workspace.set_sub_tab(id, sub);
+                            ui.separator();
+                            match sub {
+                                CompoundSubTab::Secondary => self.ui_msa_pae_module(ui),
+                                _ => self.ui_rama_agg_module(ui),
+                            }
+                        }
+                        MiniAppId::MeasuresMedia => {
+                            let mut sub = self.workspace.sub_tab(id);
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut sub, CompoundSubTab::Primary, "Medidas 3D y Etiquetas");
+                                ui.selectable_value(&mut sub, CompoundSubTab::Secondary, "Morph y Películas GIF/MP4");
+                                ui.selectable_value(&mut sub, CompoundSubTab::Tertiary, "Simetría y Glicanos SNFG");
+                            });
+                            self.workspace.set_sub_tab(id, sub);
+                            ui.separator();
+                            match sub {
+                                CompoundSubTab::Secondary => self.ui_movie_morph_module(ui),
+                                CompoundSubTab::Tertiary => self.ui_sym_glycans_module(ui),
+                                CompoundSubTab::Primary => self.ui_measure_module(ui),
+                            }
+                        }
+                        MiniAppId::SuiteEvidence => {
+                            let mut sub = self.workspace.sub_tab(id);
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut sub, CompoundSubTab::Primary, "Craft Link, Suite y Plugins");
+                                ui.selectable_value(&mut sub, CompoundSubTab::Secondary, "Registro de Evidencia");
+                            });
+                            self.workspace.set_sub_tab(id, sub);
+                            ui.separator();
+                            match sub {
+                                CompoundSubTab::Secondary => self.ui_evidence_panel(ui),
+                                _ => self.ui_suite_plugins_module(ui),
+                            }
+                        }
+                    });
+            });
+
+            if !is_open {
+                self.workspace.open_apps.remove(&id);
+                self.workspace.expanded_apps.remove(&id);
+            } else if toggle_expand {
+                self.workspace.toggle_expand(id);
+            }
+        }
+    }
+
+    fn ui_viewdockx_module(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Caja de Selección 3D (GridBox) · Puente Directo a DockCraft");
+        ui.small("Muestra la caja 3D en el visor, ajústala sobre un bolsillo o selección y haz clic en la propia caja 3D (o en el botón) para abrir la ventana de DockCraft con el receptor y la caja sincronizados.");
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            let open_dc_btn = egui::Button::new(
+                egui::RichText::new("🚀 Abrir ventana de DockCraft (con esta Caja 3D)")
+                    .strong()
+                    .color(egui::Color32::WHITE),
+            )
+            .fill(egui::Color32::from_rgb(14, 116, 144));
+            if ui.add(open_dc_btn).clicked() {
+                self.open_dockcraft_gui_with_box();
+            }
+            if ui.button("📦 Mostrar / Ajustar Caja 3D").clicked() {
+                self.ensure_grid_box_visible();
+            }
+            if ui.button("🎯 Ajustar a Selección").clicked() {
+                self.show_gridbox_3d = true;
+                self.run_dsl("gridbox from_selection 5.0");
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.show_gridbox_3d, "Mostrar Caja 3D en visor");
+            ui.checkbox(
+                &mut self.click_box_opens_dockcraft,
+                "Clic directo en Caja 3D abre DockCraft",
             );
         });
 
-        ui.separator();
-        ui.strong("3D Binding Pocket Detector (In-House 14-Ray Burial)");
-        ui.horizontal(|ui| {
-            if ui.button("Detect 3D Pockets").clicked() {
-                self.run_dsl("pockets 6");
+        // Live editable GridBox X/Y/Z sliders always visible whenever a GridBox is active
+        let mut box_changed = false;
+        if let Some(ref mut gb) = self.session.render_opts.grid_box {
+            egui::Frame::group(ui.style())
+                .corner_radius(egui::CornerRadius::same(6))
+                .inner_margin(egui::Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    ui.strong("Ajuste fino de la Caja de Docking (Å):");
+                    for (ax, lbl) in ["X", "Y", "Z"].iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("Centro {lbl}:"));
+                            box_changed |= ui
+                                .add(egui::DragValue::new(&mut gb.center[ax]).speed(0.25))
+                                .changed();
+                            ui.label(format!("Tamaño {lbl}:"));
+                            box_changed |= ui
+                                .add(
+                                    egui::DragValue::new(&mut gb.size[ax])
+                                        .speed(0.25)
+                                        .range(10.0..=64.0),
+                                )
+                                .changed();
+                        });
+                    }
+                });
+        }
+        if box_changed {
+            if let Some(ref mut vd) = self.session.viewdock {
+                vd.editable_grid_box = self.session.render_opts.grid_box;
+                vd.show_grid_box = true;
             }
-            if !self.session.binding_pockets.is_empty() && ui.small_button("Hide Pockets").clicked()
+            self.session.dirty_geometry = true;
+            self.sync_viewport_scene();
+        }
+
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label("Docking rápido (ligando opcional):");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.dock_ligand_input)
+                    .desired_width(200.0)
+                    .hint_text("vacío = abrir DockCraft GUI"),
+            );
+            if ui.small_button("⚡ Ejecutar").clicked() {
+                self.dock_here_in_dockcraft();
+            }
+        });
+
+        ui.separator();
+        ui.strong("Detector de Bolsillos 3D (14 rayos · Druggability)");
+        ui.horizontal(|ui| {
+            if ui.button("🔍 Detectar Bolsillos 3D").clicked() {
+                self.run_dsl("pockets 6");
+                self.ensure_grid_box_visible();
+            }
+            if !self.session.binding_pockets.is_empty() && ui.small_button("Ocultar Bolsillos").clicked()
             {
                 self.run_dsl("pockets off");
             }
@@ -1663,7 +2623,7 @@ impl BiomolCraftApp {
                 let is_sel = self.session.selected_pocket_id == Some(p.pocket_id);
                 ui.horizontal(|ui| {
                     let lbl = format!(
-                        "#{}: Drug {:.2} · {:.0} Å³ · Enc {:.0}%",
+                        "Bolsillo #{}: Drug {:.2} · {:.0} Å³ · Enc {:.0}%",
                         p.pocket_id,
                         p.druggability_score,
                         p.volume_a3,
@@ -1673,8 +2633,8 @@ impl BiomolCraftApp {
                         pick_pocket = Some(p.pocket_id);
                     }
                     if ui
-                        .small_button("→ DockCraft")
-                        .on_hover_text("Snap GridBox to this pocket and launch/sync DockCraft")
+                        .small_button("📦 Caja + DockCraft")
+                        .on_hover_text("Ajusta la Caja 3D a este bolsillo y abre la ventana de DockCraft")
                         .clicked()
                     {
                         send_pocket_to_dock = Some(p.pocket_id);
@@ -1682,11 +2642,13 @@ impl BiomolCraftApp {
                 });
             }
             if let Some(pid) = pick_pocket {
+                self.show_gridbox_3d = true;
                 self.run_dsl(&format!("pocket_box {pid}"));
             }
             if let Some(pid) = send_pocket_to_dock {
+                self.show_gridbox_3d = true;
                 self.run_dsl(&format!("pocket_box {pid}"));
-                self.dock_here_in_dockcraft();
+                self.open_dockcraft_gui_with_box();
             }
         }
 
