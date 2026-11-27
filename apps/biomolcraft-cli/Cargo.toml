@@ -20,6 +20,7 @@ biomol-rna.workspace = true
 biomol-script.workspace = true
 clap.workspace = true
 craft-mcp-server.workspace = true
+craftbio-compute.workspace = true
 craftbio-report.workspace = true
 craftbio-sandbox.workspace = true
 craftbio-scene.workspace = true

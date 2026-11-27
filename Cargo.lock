@@ -344,6 +344,7 @@ dependencies = [
  "biomol-script",
  "clap",
  "craft-mcp-server",
+ "craftbio-compute",
  "craftbio-report",
  "craftbio-sandbox",
  "craftbio-scene",
@@ -690,6 +691,15 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=52d2560c183b2df8b1ffc25ca2078683af146fd6#52d2560c183b2df8b1ffc25ca2078683af146fd6"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "craftbio-compute"
+version = "1.5.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

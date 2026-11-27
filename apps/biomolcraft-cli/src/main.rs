@@ -770,7 +770,9 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Live ProteinMPNN / LigandMPNN inverse folding via opt-in `$CRAFT_DATA_DIR/envs/proteindesign` GPU runtime.
+    /// Live ProteinMPNN / LigandMPNN inverse folding via opt-in `$CRAFT_DATA_DIR/envs/proteindesign` GPU runtime
+    /// or portable `craftbio-compute` job bundle emission (`--emit-job-bundle DIR`).
+    #[command(alias = "mpnn")]
     DesignSeq {
         #[arg(long)]
         pdb: PathBuf,
@@ -795,6 +797,33 @@ enum Commands {
         seed: u64,
         #[arg(long)]
         ligand_mpnn: bool,
+        #[arg(
+            long,
+            help = "Use SolubleMPNN weights when emitting a remote job bundle"
+        )]
+        soluble_weights: bool,
+        #[arg(
+            long,
+            help = "Emit an offline craftbio-compute job bundle for `fw compute submit` (guarantees outer PDB-stem fixed_positions.jsonl)"
+        )]
+        emit_job_bundle: Option<PathBuf>,
+        #[arg(
+            long,
+            default_value_t = 3600,
+            help = "Remote job wall-clock timeout in seconds (10..=86400)"
+        )]
+        timeout_s: u64,
+        #[arg(
+            long,
+            help = "Optional ResearchFW project reference (e.g. research/my-study)"
+        )]
+        project_ref: Option<String>,
+        #[arg(
+            long,
+            default_value = "public",
+            help = "IP tier for remote compute guard: public | confidential"
+        )]
+        ip_tier: String,
         #[arg(long, default_value = "./mpnn_design_out")]
         out_dir: PathBuf,
         #[arg(long)]
@@ -2799,10 +2828,116 @@ fn run() -> Result<(), String> {
             omit_aas,
             seed,
             ligand_mpnn,
+            soluble_weights,
+            emit_job_bundle,
+            timeout_s,
+            project_ref,
+            ip_tier,
             out_dir,
             out_md,
             json,
         } => {
+            if let Some(bundle_dir) = emit_job_bundle {
+                let pdb_bytes = std::fs::read(&pdb).map_err(|e| e.to_string())?;
+                let pdb_stem = pdb
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("backbone")
+                    .to_string();
+                let design_chains: Vec<String> = chains
+                    .split([',', ' '])
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(String::from)
+                    .collect();
+                let mut fixed_map: std::collections::BTreeMap<String, Vec<u32>> =
+                    std::collections::BTreeMap::new();
+                if let Some(ref raw_fixed) = fixed_positions {
+                    for tok in raw_fixed.split([',', ' ', ';']) {
+                        let t = tok.trim();
+                        if t.is_empty() {
+                            continue;
+                        }
+                        if let Some((ch, num_s)) = t.split_once(':') {
+                            let resnum: u32 = num_s
+                                .trim()
+                                .parse()
+                                .map_err(|_| format!("invalid fixed position '{t}'"))?;
+                            fixed_map
+                                .entry(ch.trim().to_string())
+                                .or_default()
+                                .push(resnum);
+                        } else if let Some(first_ch) = t.chars().next()
+                            && first_ch.is_ascii_alphabetic()
+                        {
+                            let resnum: u32 = t[first_ch.len_utf8()..]
+                                .trim()
+                                .parse()
+                                .map_err(|_| format!("invalid fixed position '{t}'"))?;
+                            fixed_map
+                                .entry(first_ch.to_string())
+                                .or_default()
+                                .push(resnum);
+                        } else {
+                            return Err(format!(
+                                "invalid fixed position '{t}' (expected CHAIN:RESNUM, e.g. B:55)"
+                            ));
+                        }
+                    }
+                }
+                let parsed_ip = match ip_tier.trim().to_ascii_lowercase().as_str() {
+                    "public" => craftbio_compute::IpTier::Public,
+                    "confidential" => craftbio_compute::IpTier::Confidential,
+                    other => {
+                        return Err(format!(
+                            "invalid --ip-tier '{other}' (expected public | confidential)"
+                        ));
+                    }
+                };
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let req = craftbio_compute::adapters::MpnnBundleRequest {
+                    job_id: format!("J-mpnn-{stamp}"),
+                    name: format!("{pdb_stem}-mpnn"),
+                    project_ref,
+                    pdb_stem,
+                    pdb_bytes,
+                    design_chains,
+                    fixed_positions: fixed_map,
+                    num_seq_per_target: num_seqs,
+                    sampling_temps: vec![temp],
+                    use_ligand_mpnn: ligand_mpnn,
+                    use_soluble_weights: soluble_weights,
+                    timeout_s,
+                    ip_tier: parsed_ip,
+                };
+                let (spec, files) = craftbio_compute::adapters::build_biomolcraft_mpnn_bundle(&req)
+                    .map_err(|e| e.to_string())?;
+                let spec_path = craftbio_compute::emit_job_bundle(&bundle_dir, spec, &files)
+                    .map_err(|e| e.to_string())?;
+                let payload = serde_json::json!({
+                    "ok": true,
+                    "job_id": req.job_id,
+                    "runbook": "proteinmpnn-ligandmpnn",
+                    "bundle_dir": bundle_dir.display().to_string(),
+                    "job_spec": spec_path.display().to_string(),
+                });
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?
+                    );
+                } else {
+                    println!(
+                        "Emitted ProteinMPNN/LigandMPNN craftbio-compute bundle -> {} (job_id={})",
+                        spec_path.display(),
+                        req.job_id
+                    );
+                }
+                return Ok(());
+            }
             let design_chains: Vec<char> = chains
                 .split(',')
                 .filter_map(|t| t.trim().chars().next())
