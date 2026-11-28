@@ -110,11 +110,7 @@ pub fn built_in_tutorials() -> Vec<TutorialTrack> {
                     objective: "Inserta una barra calibrada en Ångströms y cambia la coloración por hidrofobicidad para ver parches apolares.",
                     what_to_look_at: "Mira la esquina inferior derecha del visor (barra de 10 Å) y la escala de color en la esquina inferior izquierda.",
                     action_label: "▶ Colorear por lipofilicidad/hidrofobicidad + barra 10 Å",
-                    action: TutorialAction::RunDsl(vec![
-                        "color mlp",
-                        "scalebar 10",
-                        "key mlp",
-                    ]),
+                    action: TutorialAction::RunDsl(vec!["color mlp", "scalebar 10", "key mlp"]),
                     related_app: Some(MiniAppId::MeasuresMedia),
                 },
                 TutorialStep {

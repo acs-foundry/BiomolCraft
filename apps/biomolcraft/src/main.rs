@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! `biomolcraft` — Flagship Pure-Rust `wgpu 24 + egui` Multi-Model Biomolecular 3D Studio,
+//! `biomolcraft` — Flagship Pure-Rust `wgpu 30 + egui 0.37` Multi-Model Biomolecular 3D Studio,
 //! Unified Typed Command Palette (`Ctrl+K` & `[TAB]` Autocomplete), Verified `.biomol.zip`
 //! Sessions, Live ArtCraft Suite Push, Interactive Modeling & Sculpting Workbench,
 //! Native **`ViewDockX`**, Crystallographic Symmetry, 3D SNFG Glycans, Cryo-EM `vop`/Orthoplanes,
@@ -9,7 +9,7 @@
 mod miniapps;
 mod tutorials;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -38,11 +38,19 @@ use craftbio_scene::{
     LightingPreset, RepresentationKind, discover_craft_instances,
 };
 use craftbio_struct::{ResidueClass, write_pdb};
+use craftbio_ui::craft_dialogs::{Answer, Dialogs, FileDialog};
+use craftbio_ui::craft_settings::{Location, Settings, SettingsStore};
+use craftbio_ui::{
+    AppAccent, CommonUiPrefs, CraftBioTheme, ThemeMode, WindowConfig, build_viewport,
+    dialogs_for_egui, open_settings, open_structure_file, save_file, theme_toggle_button,
+    titlebar_pref,
+};
 use craftbio_viewport::{
     SharedViewportScene, pixels_per_angstrom_at_target, project_world_to_screen,
     show_biomol_viewport_ex,
 };
 use eframe::egui;
+use serde::{Deserialize, Serialize};
 
 use crate::miniapps::{
     ALL_MINI_APPS, CompoundSubTab, MiniAppId, WorkspaceWindows, mini_app_meta,
@@ -127,8 +135,46 @@ fn parse_startup_args() -> StartupArgs {
     out
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct BiomolPrefs {
+    ui: CommonUiPrefs,
+    orthographic: bool,
+    last_dir: String,
+}
+
+impl Default for BiomolPrefs {
+    fn default() -> Self {
+        Self {
+            ui: CommonUiPrefs {
+                dark_mode: true,
+                ..CommonUiPrefs::default()
+            },
+            orthographic: false,
+            last_dir: String::new(),
+        }
+    }
+}
+
+impl Settings for BiomolPrefs {
+    const APP_ID: &'static str = "biomolcraft";
+    const SCHEMA_VERSION: u32 = 1;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BiomolDialogAction {
+    OpenStructure,
+    LoadSessionZip,
+    SaveSessionZip,
+}
+
 pub struct BiomolCraftApp {
     dark_mode: bool,
+    use_system_titlebar: bool,
+    applied_theme: Option<ThemeMode>,
+    last_dir: String,
+    settings: SettingsStore<BiomolPrefs>,
+    dialogs: Dialogs<BiomolDialogAction>,
     session: BiomolSession,
     viewport_scene: SharedViewportScene,
     link_server: Option<CraftBioLinkServer>,
@@ -252,12 +298,22 @@ pub struct BiomolCraftApp {
 
 impl Default for BiomolCraftApp {
     fn default() -> Self {
-        Self::with_startup(StartupArgs::default())
+        let ctx = egui::Context::default();
+        let (settings, _report) = SettingsStore::<BiomolPrefs>::open(Location::Memory);
+        Self::with_context(&ctx, settings, StartupArgs::default())
     }
 }
 
 impl BiomolCraftApp {
-    fn with_startup(startup: StartupArgs) -> Self {
+    fn with_context(
+        ctx: &egui::Context,
+        settings: SettingsStore<BiomolPrefs>,
+        startup: StartupArgs,
+    ) -> Self {
+        let saved = settings.get().clone();
+        let initial_mode = ThemeMode::from_dark(saved.ui.dark_mode);
+        CraftBioTheme::new(initial_mode, AppAccent::BIOMOL_CYAN).apply(ctx);
+
         let link_server =
             CraftBioLinkServer::start("biomolcraft", env!("CARGO_PKG_VERSION"), None).ok();
         let link_status = if link_server.is_some() {
@@ -266,9 +322,17 @@ impl BiomolCraftApp {
             "Local standalone session."
         };
 
+        let mut session = BiomolSession::default();
+        session.camera.orthographic = saved.orthographic;
+
         let mut app = Self {
-            dark_mode: true,
-            session: BiomolSession::default(),
+            dark_mode: saved.ui.dark_mode,
+            use_system_titlebar: saved.ui.use_system_titlebar,
+            applied_theme: Some(initial_mode),
+            last_dir: saved.last_dir,
+            settings,
+            dialogs: dialogs_for_egui(ctx),
+            session,
             viewport_scene: SharedViewportScene::default(),
             link_server,
             right_tab: RightModuleTab::Antibodies,
@@ -744,7 +808,7 @@ impl BiomolCraftApp {
             self.palette_open = false;
             return;
         }
-        if ctx.wants_keyboard_input() {
+        if ctx.egui_wants_keyboard_input() {
             return;
         }
         let shift = ctx.input(|i| i.modifiers.shift);
@@ -788,12 +852,112 @@ impl BiomolCraftApp {
             }
         }
     }
+    fn start_dir(&self) -> Option<&Path> {
+        let trimmed = self.last_dir.trim();
+        (!trimmed.is_empty()).then(|| Path::new(trimmed))
+    }
+
+    fn browse_open_structure(&mut self) {
+        self.dialogs.ask(
+            open_structure_file(self.start_dir()),
+            BiomolDialogAction::OpenStructure,
+        );
+    }
+
+    fn browse_load_session(&mut self) {
+        let mut dlg = FileDialog::open()
+            .title("Load BiomolCraft Portable Session (.biomol.zip)")
+            .filter("BiomolCraft Session", &["zip"]);
+        if let Some(dir) = self.start_dir().filter(|p| p.is_dir()) {
+            dlg = dlg.directory(dir);
+        }
+        self.dialogs.ask(dlg, BiomolDialogAction::LoadSessionZip);
+    }
+
+    fn browse_save_session(&mut self) {
+        self.dialogs.ask(
+            save_file(
+                "Save BiomolCraft Portable Session (.biomol.zip)",
+                "biomolcraft_session.biomol.zip",
+                "BiomolCraft Session",
+                &["zip"],
+                self.start_dir(),
+            ),
+            BiomolDialogAction::SaveSessionZip,
+        );
+    }
+
+    fn process_dialog_answers(&mut self) {
+        for (action, answer) in self.dialogs.take_answers() {
+            match (action, answer) {
+                (BiomolDialogAction::OpenStructure, Answer::Paths(paths)) => {
+                    if let Some(p) = paths.into_iter().next() {
+                        if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+                            self.last_dir = parent.display().to_string();
+                        }
+                        self.open_path_input = p.display().to_string();
+                        let cmd = format!("open {} replace", self.open_path_input);
+                        self.run_dsl(&cmd);
+                    }
+                }
+                (BiomolDialogAction::LoadSessionZip, Answer::Paths(paths)) => {
+                    if let Some(p) = paths.into_iter().next() {
+                        if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+                            self.last_dir = parent.display().to_string();
+                        }
+                        self.session_zip_path = p.display().to_string();
+                        let cmd = format!("load_session {}", self.session_zip_path);
+                        self.run_dsl(&cmd);
+                    }
+                }
+                (BiomolDialogAction::SaveSessionZip, Answer::Paths(paths)) => {
+                    if let Some(p) = paths.into_iter().next() {
+                        if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+                            self.last_dir = parent.display().to_string();
+                        }
+                        self.session_zip_path = p.display().to_string();
+                        let cmd = format!("save_session {}", self.session_zip_path);
+                        self.run_dsl(&cmd);
+                    }
+                }
+                (_, Answer::Cancelled) => {
+                    self.status_line = "File dialog cancelled.".to_string();
+                }
+                (_, Answer::Unavailable(why)) => {
+                    self.status_line = format!("Native dialog unavailable: {why}");
+                }
+                (_, Answer::Message(_)) => {}
+            }
+        }
+    }
+
+    fn sync_theme_and_prefs(&mut self, ctx: &egui::Context) {
+        let mode = ThemeMode::from_dark(self.dark_mode);
+        if self.applied_theme != Some(mode) {
+            CraftBioTheme::new(mode, AppAccent::BIOMOL_CYAN).apply(ctx);
+            self.applied_theme = Some(mode);
+        }
+        self.settings.update(|prefs| {
+            prefs.ui.dark_mode = self.dark_mode;
+            prefs.ui.use_system_titlebar = self.use_system_titlebar;
+            prefs.orthographic = self.session.camera.orthographic;
+            prefs.last_dir.clone_from(&self.last_dir);
+        });
+        let now = Instant::now();
+        let tick = self.settings.tick(now);
+        if let Some(due) = tick.next_deadline {
+            ctx.request_repaint_after(due.saturating_duration_since(now));
+        }
+    }
 }
 
 impl eframe::App for BiomolCraftApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         self.poll_craft_link_inbox();
-        self.handle_shortcuts(ctx);
+        self.process_dialog_answers();
+        self.sync_theme_and_prefs(&ctx);
+        self.handle_shortcuts(&ctx);
 
         // Smooth trajectory animation playback for ANM modes, Rust MD, and OpenMM DCD trajectories
         if self.playing_trajectory {
@@ -814,20 +978,20 @@ impl eframe::App for BiomolCraftApp {
             }
             ctx.request_repaint_after(interval);
         }
-        ctx.set_visuals(if self.dark_mode {
-            egui::Visuals::dark()
-        } else {
-            egui::Visuals::light()
-        });
 
         // Top Maestro-style Menu Bar (`File | View | Modeling | Modules | Suite`)
-        egui::TopBottomPanel::top("biomol_menu").show(ctx, |ui| {
-            egui::menu::bar(ui, |ui| {
+        egui::Panel::top("biomol_menu").show(ui, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
+                    if ui.button("Open Structure (.pdb / .cif)...").clicked() {
+                        self.browse_open_structure();
+                        ui.close();
+                    }
+                    ui.separator();
                     if ui.button("Load Pilot: 1N8Z (Trastuzumab – HER2)").clicked() {
                         self.open_path_input = example_structure_path("1N8Z.pdb");
                         self.run_dsl(&format!("open {} replace", self.open_path_input));
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui
                         .button("Load Pilot: 5JDS (Envafolimab VHH – PD-L1)")
@@ -835,7 +999,7 @@ impl eframe::App for BiomolCraftApp {
                     {
                         self.open_path_input = example_structure_path("5JDS.pdb");
                         self.run_dsl(&format!("open {} replace", self.open_path_input));
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui
                         .button("Load Pilot: 1Y26 (Guanine Riboswitch ncRNA)")
@@ -843,7 +1007,7 @@ impl eframe::App for BiomolCraftApp {
                     {
                         self.open_path_input = example_structure_path("1Y26.pdb");
                         self.run_dsl(&format!("open {} replace", self.open_path_input));
-                        ui.close_menu();
+                        ui.close();
                     }
                     ui.separator();
                     if ui
@@ -851,58 +1015,56 @@ impl eframe::App for BiomolCraftApp {
                         .clicked()
                     {
                         self.run_dsl("png /tmp/biomolcraft_4k.png 3840 2160");
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui
                         .button("Export Binary glTF 2.0 (/tmp/biomolcraft.glb)")
                         .clicked()
                     {
                         self.run_dsl("export_mesh /tmp/biomolcraft.glb");
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui
                         .button("Export Wavefront OBJ (/tmp/biomolcraft.obj)")
                         .clicked()
                     {
                         self.run_dsl("export_mesh /tmp/biomolcraft.obj");
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui
                         .button("Save CraftScene (/tmp/biomolcraft.craftscene.json)")
                         .clicked()
                     {
                         self.run_dsl("save /tmp/biomolcraft.craftscene.json");
-                        ui.close_menu();
+                        ui.close();
                     }
                     ui.separator();
-                    if ui.button("Save Portable Session (.biomol.zip)").clicked() {
-                        let p = self.session_zip_path.clone();
-                        self.run_dsl(&format!("save_session {p}"));
-                        ui.close_menu();
+                    if ui.button("Save Portable Session (.biomol.zip)...").clicked() {
+                        self.browse_save_session();
+                        ui.close();
                     }
-                    if ui.button("Load Portable Session (.biomol.zip)").clicked() {
-                        let p = self.session_zip_path.clone();
-                        self.run_dsl(&format!("load_session {p}"));
-                        ui.close_menu();
+                    if ui.button("Load Portable Session (.biomol.zip)...").clicked() {
+                        self.browse_load_session();
+                        ui.close();
                     }
                     if ui.button("Command Palette (Ctrl+K)").clicked() {
                         self.palette_open = true;
                         self.palette_query.clear();
-                        ui.close_menu();
+                        ui.close();
                     }
                 });
                 ui.menu_button("View", |ui| {
                     if ui.button("Preset: ChimeraX Soft (White + SSAO)").clicked() {
                         self.run_dsl("preset chimerax_soft");
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui.button("Preset: PyMOL Publication White").clicked() {
                         self.run_dsl("preset pub_white");
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui.button("Preset: Dark Studio Rim").clicked() {
                         self.run_dsl("preset pub_dark");
-                        ui.close_menu();
+                        ui.close();
                     }
                     ui.separator();
                     if ui
@@ -914,31 +1076,42 @@ impl eframe::App for BiomolCraftApp {
                         .clicked()
                     {
                         self.dark_mode = !self.dark_mode;
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui.button("Center / Reset Camera").clicked() {
                         self.run_dsl("reset");
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui
                         .checkbox(&mut self.session.camera.orthographic, "Orthographic Camera")
                         .changed()
                     {
-                        ui.close_menu();
+                        ui.close();
+                    }
+                    if ui
+                        .checkbox(
+                            &mut self.use_system_titlebar,
+                            "Use System Titlebar (restart)",
+                        )
+                        .changed()
+                    {
+                        self.status_line =
+                            "Window frame preference saved (restart to apply).".to_string();
+                        ui.close();
                     }
                 });
                 ui.menu_button("Modeling", |ui| {
                     if ui.button("Undo Last 3D Edit").clicked() {
                         self.run_dsl("undo");
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui.button("Redo 3D Edit").clicked() {
                         self.run_dsl("redo");
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui.button("Minimize Local MM (80 steps)").clicked() {
                         self.run_dsl("minimize 80");
-                        ui.close_menu();
+                        ui.close();
                     }
                 });
                 ui.menu_button("Mini-Apps", |ui| {
@@ -958,7 +1131,7 @@ impl eframe::App for BiomolCraftApp {
                             if meta.id == MiniAppId::DockingPockets {
                                 self.ensure_grid_box_visible();
                             }
-                            ui.close_menu();
+                            ui.close();
                         }
                     }
                     ui.separator();
@@ -969,7 +1142,7 @@ impl eframe::App for BiomolCraftApp {
                         )
                         .changed()
                     {
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui
                         .checkbox(
@@ -978,7 +1151,7 @@ impl eframe::App for BiomolCraftApp {
                         )
                         .changed()
                     {
-                        ui.close_menu();
+                        ui.close();
                     }
                     if ui
                         .checkbox(
@@ -987,7 +1160,7 @@ impl eframe::App for BiomolCraftApp {
                         )
                         .changed()
                     {
-                        ui.close_menu();
+                        ui.close();
                     }
                 });
                 ui.menu_button("Suite (CraftBio & ArtCraft)", |ui| {
@@ -1002,7 +1175,7 @@ impl eframe::App for BiomolCraftApp {
                             } else {
                                 self.spawn_sibling(bin);
                             }
-                            ui.close_menu();
+                            ui.close();
                         }
                     }
                 });
@@ -1015,19 +1188,24 @@ impl eframe::App for BiomolCraftApp {
                         self.palette_open = !self.palette_open;
                         self.palette_query.clear();
                     }
+                    let mut mode = ThemeMode::from_dark(self.dark_mode);
+                    if theme_toggle_button(ui, &mut mode) {
+                        self.dark_mode = mode.is_dark();
+                    }
                     ui.label(
-                        egui::RichText::new(
-                            "BiomolCraft v1.4.0 · Tutoriales · Mini-Apps Móviles · Caja Docking 3D → DockCraft",
-                        )
+                        egui::RichText::new(format!(
+                            "BiomolCraft v{} · Tutoriales · Mini-Apps Móviles · Caja Docking 3D → DockCraft",
+                            env!("CARGO_PKG_VERSION")
+                        ))
                         .strong()
-                        .color(egui::Color32::from_rgb(56, 189, 248)),
+                        .color(AppAccent::BIOMOL_CYAN.color32()),
                     );
                 });
             });
         });
 
         // Floating Mini-Application Launcher Bar (1-click movable & expandable windows)
-        egui::TopBottomPanel::top("biomol_miniapp_bar").show(ctx, |ui| {
+        egui::Panel::top("biomol_miniapp_bar").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong("Mini-Apps:");
                 for meta in ALL_MINI_APPS {
@@ -1121,14 +1299,14 @@ impl eframe::App for BiomolCraftApp {
                     .collapsible(true)
                     .default_size([760.0, 230.0])
                     .min_size([380.0, 150.0])
-                    .show(ctx, |ui| self.ui_bottom_console_contents(ui));
+                    .show(&ctx, |ui| self.ui_bottom_console_contents(ui));
                 self.workspace.show_console_panel = open;
             } else {
-                egui::TopBottomPanel::bottom("biomol_bottom")
+                egui::Panel::bottom("biomol_bottom")
                     .resizable(true)
-                    .default_height(145.0)
-                    .max_height(460.0)
-                    .show(ctx, |ui| self.ui_bottom_console_contents(ui));
+                    .default_size(145.0)
+                    .max_size(460.0)
+                    .show(ui, |ui| self.ui_bottom_console_contents(ui));
             }
         }
 
@@ -1142,7 +1320,7 @@ impl eframe::App for BiomolCraftApp {
                 .default_width(580.0)
                 .default_height(380.0)
                 .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 56.0))
-                .show(ctx, |ui| {
+                .show(&ctx, |ui| {
                     ui.horizontal(|ui| {
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut self.palette_query)
@@ -1224,24 +1402,24 @@ impl eframe::App for BiomolCraftApp {
                     .collapsible(true)
                     .default_size([320.0, 620.0])
                     .min_size([250.0, 280.0])
-                    .show(ctx, |ui| self.ui_left_scene_panel(ui));
+                    .show(&ctx, |ui| self.ui_left_scene_panel(ui));
                 self.workspace.show_left_panel = open;
             } else {
-                egui::SidePanel::left("biomol_scene_tree")
+                egui::Panel::left("biomol_scene_tree")
                     .resizable(true)
-                    .default_width(265.0)
-                    .max_width(540.0)
-                    .show(ctx, |ui| self.ui_left_scene_panel(ui));
+                    .default_size(265.0)
+                    .max_size(540.0)
+                    .show(ui, |ui| self.ui_left_scene_panel(ui));
             }
         }
 
         // Optional Classic Right Dockable Panel (hidden by default so floating Mini-Apps shine)
         if self.workspace.show_classic_right_panel {
-            egui::SidePanel::right("biomol_modules_panel")
+            egui::Panel::right("biomol_modules_panel")
                 .resizable(true)
-                .default_width(420.0)
-                .max_width(900.0)
-                .show(ctx, |ui| {
+                .default_size(420.0)
+                .max_size(900.0)
+                .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         for (t, lbl) in [
                             (RightModuleTab::ViewDockX, "ViewDockX"),
@@ -1291,7 +1469,7 @@ impl eframe::App for BiomolCraftApp {
         // Center Primary 3D GPU Biomolecular Viewport (PCF Soft Shadows + SSAO + Drag-to-Sculpt + Clickable 3D Docking GridBox + HUD)
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 let sculpt_drag_active = self.pick_mode == PickMode::SculptDrag
                     || ctx.input(|i| i.modifiers.shift)
                     || self.sculpt_drag_atom.is_some();
@@ -1458,7 +1636,12 @@ impl eframe::App for BiomolCraftApp {
             });
 
         // Render all open movable, resizable & expandable Floating Mini-Applications above the 3D canvas!
-        self.render_floating_mini_apps(ctx);
+        self.render_floating_mini_apps(&ctx);
+        self.dialogs.show_pending(Some(frame));
+    }
+
+    fn on_exit(&mut self) {
+        let _ = self.settings.flush();
     }
 }
 
@@ -1469,7 +1652,7 @@ impl BiomolCraftApp {
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.open_path_input)
-                        .desired_width((ui.available_width() - 96.0).max(110.0)),
+                        .desired_width((ui.available_width() - 126.0).max(90.0)),
                 );
                 if ui.small_button("Open").clicked() {
                     let p = self.open_path_input.clone();
@@ -1478,6 +1661,13 @@ impl BiomolCraftApp {
                 if ui.small_button("+Add").clicked() {
                     let p = self.open_path_input.clone();
                     self.run_dsl(&format!("open {p} add"));
+                }
+                if ui
+                    .small_button("...")
+                    .on_hover_text("Browse PDB / mmCIF")
+                    .clicked()
+                {
+                    self.browse_open_structure();
                 }
             });
             ui.horizontal(|ui| {
@@ -1511,10 +1701,18 @@ impl BiomolCraftApp {
                     {
                         set_active = Some(idx);
                     }
-                    if ui.small_button("◎").on_hover_text("Enfocar cámara").clicked() {
+                    if ui
+                        .small_button("◎")
+                        .on_hover_text("Enfocar cámara")
+                        .clicked()
+                    {
                         focus_idx = Some(idx);
                     }
-                    if ui.small_button("×").on_hover_text("Cerrar modelo").clicked() {
+                    if ui
+                        .small_button("×")
+                        .on_hover_text("Cerrar modelo")
+                        .clicked()
+                    {
                         close_id = Some(m.model_id);
                     }
                 });
@@ -1797,7 +1995,10 @@ impl BiomolCraftApp {
                                     ResidueClass::Protein | ResidueClass::Rna | ResidueClass::Dna
                                 ) && ui
                                     .small_button(format!("{}", r.code))
-                                    .on_hover_text(format!("{}:{}{}", r.chain, r.res_name, r.res_seq))
+                                    .on_hover_text(format!(
+                                        "{}:{}{}",
+                                        r.chain, r.res_name, r.res_seq
+                                    ))
                                     .clicked()
                                 {
                                     click_target = Some((r.chain, r.res_seq, r.code));
@@ -1960,9 +2161,18 @@ impl BiomolCraftApp {
             return false;
         }
         let edges: [(usize, usize); 12] = [
-            (0, 1), (1, 2), (2, 3), (3, 0),
-            (4, 5), (5, 6), (6, 7), (7, 4),
-            (0, 4), (1, 5), (2, 6), (3, 7),
+            (0, 1),
+            (1, 2),
+            (2, 3),
+            (3, 0),
+            (4, 5),
+            (5, 6),
+            (6, 7),
+            (7, 4),
+            (0, 4),
+            (1, 5),
+            (2, 6),
+            (3, 7),
         ];
 
         let point_near_segment = |p: egui::Pos2, a: egui::Pos2, b: egui::Pos2| -> f32 {
@@ -2045,10 +2255,14 @@ impl BiomolCraftApp {
             egui::Color32::WHITE,
         );
         let pill_size = galley.size() + egui::vec2(18.0, 10.0);
-        let pill_x = ((min_x + max_x) * 0.5 - pill_size.x * 0.5)
-            .clamp(rect.left() + 8.0, (rect.right() - pill_size.x - 8.0).max(rect.left() + 8.0));
-        let pill_y = (min_y - pill_size.y - 8.0)
-            .clamp(rect.top() + 8.0, (rect.bottom() - pill_size.y - 8.0).max(rect.top() + 8.0));
+        let pill_x = ((min_x + max_x) * 0.5 - pill_size.x * 0.5).clamp(
+            rect.left() + 8.0,
+            (rect.right() - pill_size.x - 8.0).max(rect.left() + 8.0),
+        );
+        let pill_y = (min_y - pill_size.y - 8.0).clamp(
+            rect.top() + 8.0,
+            (rect.bottom() - pill_size.y - 8.0).max(rect.top() + 8.0),
+        );
         let pill_rect = egui::Rect::from_min_size(egui::pos2(pill_x, pill_y), pill_size);
         let pill_hovered = hover_pos.is_some_and(|hp| pill_rect.contains(hp));
         let pill_bg = if pill_hovered || hovered_box {
@@ -2104,7 +2318,8 @@ impl BiomolCraftApp {
                 self.tutorial_state.mark_completed(
                     track_idx,
                     step_idx,
-                    "Paso ejecutado en el visor 3D. Observa el resultado y pulsa 'Siguiente paso'.".to_string(),
+                    "Paso ejecutado en el visor 3D. Observa el resultado y pulsa 'Siguiente paso'."
+                        .to_string(),
                 );
             }
             TutorialAction::OpenMiniApp { app, dsl } => {
@@ -2148,7 +2363,8 @@ impl BiomolCraftApp {
                 self.tutorial_state.mark_completed(
                     track_idx,
                     step_idx,
-                    "Diseñados los top candidatos siRNA sobre el mRNA de MYC dentro de RNA Studio.".to_string(),
+                    "Diseñados los top candidatos siRNA sobre el mRNA de MYC dentro de RNA Studio."
+                        .to_string(),
                 );
             }
             TutorialAction::LaunchDockCraftWithBox => {
@@ -2221,7 +2437,10 @@ impl BiomolCraftApp {
                     .contains(&(self.tutorial_state.active_track_idx, idx));
                 let tag = if is_done { "✓" } else { "•" };
                 if ui
-                    .selectable_label(idx == s_idx, format!("{tag} Paso {}: {}", idx + 1, st.title))
+                    .selectable_label(
+                        idx == s_idx,
+                        format!("{tag} Paso {}: {}", idx + 1, st.title),
+                    )
                     .clicked()
                 {
                     self.tutorial_state.active_step_idx = idx;
@@ -2235,7 +2454,12 @@ impl BiomolCraftApp {
             .corner_radius(egui::CornerRadius::same(8))
             .inner_margin(egui::Margin::symmetric(12, 10))
             .show(ui, |ui| {
-                ui.heading(format!("Paso {} de {}: {}", s_idx + 1, total_steps, step.title));
+                ui.heading(format!(
+                    "Paso {} de {}: {}",
+                    s_idx + 1,
+                    total_steps,
+                    step.title
+                ));
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new("Objetivo:").strong());
                 ui.label(step.objective);
@@ -2276,7 +2500,10 @@ impl BiomolCraftApp {
                 self.tutorial_state.active_step_idx = s_idx.saturating_sub(1);
             }
             if ui
-                .add_enabled(s_idx + 1 < total_steps, egui::Button::new("Siguiente paso →"))
+                .add_enabled(
+                    s_idx + 1 < total_steps,
+                    egui::Button::new("Siguiente paso →"),
+                )
                 .clicked()
             {
                 self.tutorial_state.active_step_idx = (s_idx + 1).min(total_steps - 1);
@@ -2296,7 +2523,11 @@ impl BiomolCraftApp {
             ui.label("Diana:");
             ui.add(egui::TextEdit::singleline(&mut self.oligo_target_name).desired_width(130.0));
             ui.label("Modalidad:");
-            ui.selectable_value(&mut self.oligo_modality, OligoModality::SiRna, "siRNA (21 nt)");
+            ui.selectable_value(
+                &mut self.oligo_modality,
+                OligoModality::SiRna,
+                "siRNA (21 nt)",
+            );
             ui.selectable_value(
                 &mut self.oligo_modality,
                 OligoModality::AsoGapmer,
@@ -2316,10 +2547,7 @@ impl BiomolCraftApp {
                 .code_editor(),
         );
         if ui
-            .button(
-                egui::RichText::new("▶ Diseñar candidatos siRNA / ASO ahora")
-                    .strong(),
-            )
+            .button(egui::RichText::new("▶ Diseñar candidatos siRNA / ASO ahora").strong())
             .clicked()
         {
             match design_oligos_from_mrna(
@@ -2379,7 +2607,7 @@ impl BiomolCraftApp {
 
     fn render_floating_mini_apps(&mut self, ctx: &egui::Context) {
         let open_list: Vec<MiniAppId> = self.workspace.open_apps.iter().copied().collect();
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
 
         for id in open_list {
             let meta = mini_app_meta(id);
@@ -2387,12 +2615,16 @@ impl BiomolCraftApp {
             let is_expanded = self.workspace.expanded_apps.contains(&id);
             let mut toggle_expand = false;
 
-            let default_x = (screen.left() + meta.default_offset[0])
-                .clamp(screen.left() + 24.0, (screen.right() - 420.0).max(screen.left() + 24.0));
-            let default_y = (screen.top() + meta.default_offset[1])
-                .clamp(screen.top() + 72.0, (screen.bottom() - 340.0).max(screen.top() + 72.0));
+            let default_x = (screen.left() + meta.default_offset[0]).clamp(
+                screen.left() + 24.0,
+                (screen.right() - 420.0).max(screen.left() + 24.0),
+            );
+            let default_y = (screen.top() + meta.default_offset[1]).clamp(
+                screen.top() + 72.0,
+                (screen.bottom() - 340.0).max(screen.top() + 72.0),
+            );
             let mut win = egui::Window::new(meta.window_title)
-                .id(egui::Id::new(("miniapp_win", id)))
+                .id(egui::Id::unique(("miniapp_win", id)))
                 .open(&mut is_open)
                 .movable(true)
                 .resizable(true)
@@ -2420,8 +2652,16 @@ impl BiomolCraftApp {
                         MiniAppId::BiologicsAbAdc => {
                             let mut sub = self.workspace.sub_tab(id);
                             ui.horizontal(|ui| {
-                                ui.selectable_value(&mut sub, CompoundSubTab::Primary, "Anticuerpos / VHH");
-                                ui.selectable_value(&mut sub, CompoundSubTab::Secondary, "ADC / Conjugados & PK");
+                                ui.selectable_value(
+                                    &mut sub,
+                                    CompoundSubTab::Primary,
+                                    "Anticuerpos / VHH",
+                                );
+                                ui.selectable_value(
+                                    &mut sub,
+                                    CompoundSubTab::Secondary,
+                                    "ADC / Conjugados & PK",
+                                );
                             });
                             self.workspace.set_sub_tab(id, sub);
                             ui.separator();
@@ -2433,8 +2673,16 @@ impl BiomolCraftApp {
                         MiniAppId::RnaStudio => {
                             let mut sub = self.workspace.sub_tab(id);
                             ui.horizontal(|ui| {
-                                ui.selectable_value(&mut sub, CompoundSubTab::Primary, "Plegado 2D ncRNA / mRNA / LNP");
-                                ui.selectable_value(&mut sub, CompoundSubTab::Secondary, "Diseñador siRNA / ASO desde mRNA");
+                                ui.selectable_value(
+                                    &mut sub,
+                                    CompoundSubTab::Primary,
+                                    "Plegado 2D ncRNA / mRNA / LNP",
+                                );
+                                ui.selectable_value(
+                                    &mut sub,
+                                    CompoundSubTab::Secondary,
+                                    "Diseñador siRNA / ASO desde mRNA",
+                                );
                             });
                             self.workspace.set_sub_tab(id, sub);
                             ui.separator();
@@ -2446,9 +2694,21 @@ impl BiomolCraftApp {
                         MiniAppId::ProteinDesignLab => {
                             let mut sub = self.workspace.sub_tab(id);
                             ui.horizontal(|ui| {
-                                ui.selectable_value(&mut sub, CompoundSubTab::Primary, "Mutagénesis y Esculpido 3D");
-                                ui.selectable_value(&mut sub, CompoundSubTab::Secondary, "ProteinDesign (MPNN / GeneCraft)");
-                                ui.selectable_value(&mut sub, CompoundSubTab::Tertiary, "De Novo (RFdiffusion) & PPI Dock");
+                                ui.selectable_value(
+                                    &mut sub,
+                                    CompoundSubTab::Primary,
+                                    "Mutagénesis y Esculpido 3D",
+                                );
+                                ui.selectable_value(
+                                    &mut sub,
+                                    CompoundSubTab::Secondary,
+                                    "ProteinDesign (MPNN / GeneCraft)",
+                                );
+                                ui.selectable_value(
+                                    &mut sub,
+                                    CompoundSubTab::Tertiary,
+                                    "De Novo (RFdiffusion) & PPI Dock",
+                                );
                             });
                             self.workspace.set_sub_tab(id, sub);
                             ui.separator();
@@ -2461,9 +2721,21 @@ impl BiomolCraftApp {
                         MiniAppId::PhysicsEnzymes => {
                             let mut sub = self.workspace.sub_tab(id);
                             ui.horizontal(|ui| {
-                                ui.selectable_value(&mut sub, CompoundSubTab::Primary, "Enzimas & DMS 20×L ΔΔG");
-                                ui.selectable_value(&mut sub, CompoundSubTab::Secondary, "Física: ANM · GB/SA · MD");
-                                ui.selectable_value(&mut sub, CompoundSubTab::Tertiary, "Mapas Cryo-EM (vop)");
+                                ui.selectable_value(
+                                    &mut sub,
+                                    CompoundSubTab::Primary,
+                                    "Enzimas & DMS 20×L ΔΔG",
+                                );
+                                ui.selectable_value(
+                                    &mut sub,
+                                    CompoundSubTab::Secondary,
+                                    "Física: ANM · GB/SA · MD",
+                                );
+                                ui.selectable_value(
+                                    &mut sub,
+                                    CompoundSubTab::Tertiary,
+                                    "Mapas Cryo-EM (vop)",
+                                );
                             });
                             self.workspace.set_sub_tab(id, sub);
                             ui.separator();
@@ -2476,8 +2748,16 @@ impl BiomolCraftApp {
                         MiniAppId::QualityCompare => {
                             let mut sub = self.workspace.sub_tab(id);
                             ui.horizontal(|ui| {
-                                ui.selectable_value(&mut sub, CompoundSubTab::Primary, "Ramachandran (φ/ψ) & Agregación 3D");
-                                ui.selectable_value(&mut sub, CompoundSubTab::Secondary, "MSA Sincronizado & Mapa PAE 2D");
+                                ui.selectable_value(
+                                    &mut sub,
+                                    CompoundSubTab::Primary,
+                                    "Ramachandran (φ/ψ) & Agregación 3D",
+                                );
+                                ui.selectable_value(
+                                    &mut sub,
+                                    CompoundSubTab::Secondary,
+                                    "MSA Sincronizado & Mapa PAE 2D",
+                                );
                             });
                             self.workspace.set_sub_tab(id, sub);
                             ui.separator();
@@ -2489,9 +2769,21 @@ impl BiomolCraftApp {
                         MiniAppId::MeasuresMedia => {
                             let mut sub = self.workspace.sub_tab(id);
                             ui.horizontal(|ui| {
-                                ui.selectable_value(&mut sub, CompoundSubTab::Primary, "Medidas 3D y Etiquetas");
-                                ui.selectable_value(&mut sub, CompoundSubTab::Secondary, "Morph y Películas GIF/MP4");
-                                ui.selectable_value(&mut sub, CompoundSubTab::Tertiary, "Simetría y Glicanos SNFG");
+                                ui.selectable_value(
+                                    &mut sub,
+                                    CompoundSubTab::Primary,
+                                    "Medidas 3D y Etiquetas",
+                                );
+                                ui.selectable_value(
+                                    &mut sub,
+                                    CompoundSubTab::Secondary,
+                                    "Morph y Películas GIF/MP4",
+                                );
+                                ui.selectable_value(
+                                    &mut sub,
+                                    CompoundSubTab::Tertiary,
+                                    "Simetría y Glicanos SNFG",
+                                );
                             });
                             self.workspace.set_sub_tab(id, sub);
                             ui.separator();
@@ -2504,8 +2796,16 @@ impl BiomolCraftApp {
                         MiniAppId::SuiteEvidence => {
                             let mut sub = self.workspace.sub_tab(id);
                             ui.horizontal(|ui| {
-                                ui.selectable_value(&mut sub, CompoundSubTab::Primary, "Craft Link, Suite y Plugins");
-                                ui.selectable_value(&mut sub, CompoundSubTab::Secondary, "Registro de Evidencia");
+                                ui.selectable_value(
+                                    &mut sub,
+                                    CompoundSubTab::Primary,
+                                    "Craft Link, Suite y Plugins",
+                                );
+                                ui.selectable_value(
+                                    &mut sub,
+                                    CompoundSubTab::Secondary,
+                                    "Registro de Evidencia",
+                                );
                             });
                             self.workspace.set_sub_tab(id, sub);
                             ui.separator();
@@ -2611,7 +2911,8 @@ impl BiomolCraftApp {
                 self.run_dsl("pockets 6");
                 self.ensure_grid_box_visible();
             }
-            if !self.session.binding_pockets.is_empty() && ui.small_button("Ocultar Bolsillos").clicked()
+            if !self.session.binding_pockets.is_empty()
+                && ui.small_button("Ocultar Bolsillos").clicked()
             {
                 self.run_dsl("pockets off");
             }
@@ -2634,7 +2935,9 @@ impl BiomolCraftApp {
                     }
                     if ui
                         .small_button("📦 Caja + DockCraft")
-                        .on_hover_text("Ajusta la Caja 3D a este bolsillo y abre la ventana de DockCraft")
+                        .on_hover_text(
+                            "Ajusta la Caja 3D a este bolsillo y abre la ventana de DockCraft",
+                        )
                         .clicked()
                     {
                         send_pocket_to_dock = Some(p.pocket_id);
@@ -4690,19 +4993,31 @@ impl BiomolCraftApp {
 
 fn main() -> eframe::Result<()> {
     let startup = parse_startup_args();
+    let (settings, _load_report) = open_settings::<BiomolPrefs>();
+    let use_system_titlebar = settings.get().ui.use_system_titlebar;
+    let title = format!(
+        "BiomolCraft v{} — CraftBio Biomolecular 3D Studio · DMS ΔΔG_fold · PPI Docking · MD Analytics · Ramachandran · 3D Aggregation · ViewDockX",
+        env!("CARGO_PKG_VERSION")
+    );
+    let win_cfg = WindowConfig::new(&title, "BiomolCraft", "BIOMOLCRAFT")
+        .with_size([1520.0, 920.0], [1024.0, 680.0])
+        .with_titlebar_pref(titlebar_pref(use_system_titlebar));
+    let (viewport, _decision) = build_viewport(&win_cfg);
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1520.0, 920.0])
-            .with_title(
-                "BiomolCraft v1.3.0 — CraftBio Biomolecular 3D Studio · DMS ΔΔG_fold · PPI Docking · MD Analytics · Ramachandran · 3D Aggregation · ViewDockX",
-            ),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(
         "BiomolCraft",
         options,
-        Box::new(move |_cc| Ok(Box::new(BiomolCraftApp::with_startup(startup)))),
+        Box::new(move |cc| {
+            Ok(Box::new(BiomolCraftApp::with_context(
+                &cc.egui_ctx,
+                settings,
+                startup,
+            )))
+        }),
     )
 }
 

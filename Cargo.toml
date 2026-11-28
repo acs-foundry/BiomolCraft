@@ -39,13 +39,15 @@ unreachable = "deny"
 # Upstream ArtCraft shared libraries (storytold/craft-libs pinned commit)
 craft-mcp-server = { git = "https://github.com/storytold/craft-libs", rev = "52d2560c183b2df8b1ffc25ca2078683af146fd6" }
 
-# CraftBio shared libraries (public acs-foundry/craftbio-libs pinned tag)
-craftbio-sandbox = { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v1.3.0" }
-craftbio-struct = { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v1.3.0" }
-craftbio-scene = { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v1.3.0" }
-craftbio-viewport = { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v1.3.0" }
-craftbio-report = { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v1.3.0" }
-craftbio-compute = { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v1.5.1" }
+# CraftBio shared libraries (local v2.0.0 workspace path during suite migration;
+# switch to { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v2.0.0" } once pushed)
+craftbio-sandbox = { path = "../craftbio-libs/crates/sandbox" }
+craftbio-struct = { path = "../craftbio-libs/crates/struct" }
+craftbio-scene = { path = "../craftbio-libs/crates/scene" }
+craftbio-viewport = { path = "../craftbio-libs/crates/viewport" }
+craftbio-report = { path = "../craftbio-libs/crates/report" }
+craftbio-compute = { path = "../craftbio-libs/crates/compute" }
+craftbio-ui = { path = "../craftbio-libs/crates/ui" }
 
 # Internal BiomolCraft biologics, modeling, physics & module crates (100% self-contained)
 bio-core = { path = "crates/bio-core" }
@@ -62,12 +64,24 @@ biomol-script = { path = "crates/biomol-script" }
 
 # Standard ecosystem crates
 clap = { version = "4.5", features = ["derive"] }
-eframe = { version = "0.31", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"] }
-egui = "0.31"
+eframe = "0.37"
+egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
 rayon = "1.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
+
+[patch.crates-io]
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
+egui-winit = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
+egui_system_font_provider = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
+eframe = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
+winit = { git = "https://github.com/storytold/winit.git", rev = "a517b3846ee8457d84ee4975110bfda6797c44dc" }
 
 [profile.release]
 overflow-checks = true
