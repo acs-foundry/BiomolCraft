@@ -18,6 +18,7 @@ biomol-modules.workspace = true
 biomol-physics.workspace = true
 biomol-rna.workspace = true
 biomol-script.workspace = true
+craftbio-kb.workspace = true
 craftbio-report.workspace = true
 craftbio-sandbox.workspace = true
 craftbio-scene.workspace = true

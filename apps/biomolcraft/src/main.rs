@@ -33,6 +33,7 @@ use biomol_rna::{
     design_oligos_from_mrna, find_rna_preset, rna_presets,
 };
 use biomol_script::{BiomolSession, PoseStatusTag, autocomplete_dsl, filter_command_palette};
+use craftbio_kb::kb_structure_target_dossier;
 use craftbio_scene::{
     ColorScheme, CraftBioLinkServer, DockCraftSceneBundle, GridBox3D, InboundLinkCommand,
     LightingPreset, RepresentationKind, discover_craft_instances,
@@ -41,8 +42,9 @@ use craftbio_struct::{ResidueClass, write_pdb};
 use craftbio_ui::craft_dialogs::{Answer, Dialogs, FileDialog};
 use craftbio_ui::craft_settings::{Location, Settings, SettingsStore};
 use craftbio_ui::{
-    AppAccent, CommonUiPrefs, CraftBioTheme, ThemeMode, WindowConfig, build_viewport,
-    dialogs_for_egui, open_settings, open_structure_file, save_file, theme_toggle_button,
+    AppAccent, CommonUiPrefs, CraftBioTheme, KbRuntimeCache, ThemeMode, WindowConfig,
+    build_viewport, dialogs_for_egui, launch_suite_tool, open_settings, open_structure_file,
+    render_kb_structure_dossier, render_suite_ribbon_with_actions, save_file, theme_toggle_button,
     titlebar_pref,
 };
 use craftbio_viewport::{
@@ -294,6 +296,8 @@ pub struct BiomolCraftApp {
     oligo_modality: OligoModality,
     oligo_organ: String,
     oligo_report: Option<OligoDesignReport>,
+    kb_cache: KbRuntimeCache,
+    kb_target_query: String,
 }
 
 impl Default for BiomolCraftApp {
@@ -426,7 +430,17 @@ impl BiomolCraftApp {
             oligo_modality: OligoModality::SiRna,
             oligo_organ: "liver".to_string(),
             oligo_report: None,
+            kb_cache: KbRuntimeCache::load_local(),
+            kb_target_query: "KL".to_string(),
         };
+        if let Some(tgt) = app
+            .kb_cache
+            .shared_context
+            .as_ref()
+            .and_then(|s| s.active_target.clone())
+        {
+            app.kb_target_query = tgt;
+        }
 
         if let Some(bundle_path) = startup.dock_bundle {
             if let Ok(raw) = std::fs::read_to_string(&bundle_path)
@@ -961,6 +975,14 @@ impl BiomolCraftApp {
                         self.run_dsl(&cmd);
                     }
                 }
+                (BiomolDialogAction::SaveSessionZip, Answer::Saved { path, .. }) => {
+                    if let Some(parent) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                        self.last_dir = parent.display().to_string();
+                    }
+                    self.session_zip_path = path.display().to_string();
+                    let cmd = format!("save_session {}", self.session_zip_path);
+                    self.run_dsl(&cmd);
+                }
                 (BiomolDialogAction::SaveSessionZip, Answer::Paths(paths)) => {
                     if let Some(p) = paths.into_iter().next() {
                         if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -977,7 +999,7 @@ impl BiomolCraftApp {
                 (_, Answer::Unavailable(why)) => {
                     self.status_line = format!("Native dialog unavailable: {why}");
                 }
-                (_, Answer::Message(_)) => {}
+                (_, Answer::Message(_) | Answer::Saved { .. }) => {}
             }
         }
     }
@@ -1029,6 +1051,21 @@ impl eframe::App for BiomolCraftApp {
             }
             ctx.request_repaint_after(interval);
         }
+
+        // Dynamic CraftBio Suite Ribbon
+        egui::Panel::top("craftbio_suite_ribbon").show(ui, |ui| {
+            let act = render_suite_ribbon_with_actions(ui, "biomolcraft", &self.kb_cache.ribbon);
+            if act.refresh_requested {
+                self.kb_cache.reload();
+                self.status_line = "Reloaded CraftBio Suite registry & KB overlays.".to_string();
+            }
+            if let Some(tool_id) = act.clicked_tool {
+                match launch_suite_tool(&tool_id) {
+                    Ok(msg) => self.status_line = msg,
+                    Err(err) => self.status_line = format!("Suite launcher: {err}"),
+                }
+            }
+        });
 
         // Top Maestro-style Menu Bar (`File | View | Modeling | Modules | Suite`)
         egui::Panel::top("biomol_menu").show(ui, |ui| {
@@ -4231,7 +4268,23 @@ impl BiomolCraftApp {
     }
 
     fn ui_evidence_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Scientific Provenance & Evidence Log");
+        ui.heading("CraftBio KB 3D Dossier & Evidence Log");
+        ui.horizontal(|ui| {
+            ui.label("Target symbol:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.kb_target_query)
+                    .desired_width(130.0)
+                    .hint_text("e.g. KL, STAT3, HER2"),
+            );
+        });
+        let dossier = kb_structure_target_dossier(
+            &self.kb_cache.kb,
+            &self.kb_target_query,
+            self.kb_cache.active_context(),
+        );
+        render_kb_structure_dossier(ui, &dossier, AppAccent::BIOMOL_CYAN.color32());
+        ui.separator();
+        ui.strong("Session Provenance Log");
         for ev in self.session.provenance.iter().rev() {
             ui.label(format!(
                 "• [{:?}] ({}) {}",
