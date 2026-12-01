@@ -431,6 +431,18 @@ enum Commands {
         #[arg(long)]
         dsl: Option<String>,
     },
+    /// Build a 3D structural target dossier from CraftBio KB Layer 2 > Layer 1 > Layer 0 overlays (evidence, developability alerts & biofluid caveats).
+    KbAnnotate {
+        /// Target HGNC/UniProt symbol (e.g. `STAT3`, `JAK2`, `SLC22A6`).
+        #[arg(long)]
+        symbol: String,
+        /// Optional `BiologicalContext v2` JSON file (falls back to active suite session if omitted).
+        #[arg(long)]
+        context_json: Option<PathBuf>,
+        /// Optional `.kbpack.zip` overlay path(s); defaults to `$CRAFT_DATA_DIR/knowledge/overlays/`.
+        #[arg(long)]
+        kb_overlay: Vec<PathBuf>,
+    },
     /// Start the hardened BiomolCraft MCP server over stdio (`storytold/craft-mcp-server`).
     Mcp {
         #[arg(long)]
@@ -1902,6 +1914,28 @@ fn run() -> Result<(), String> {
                     .map_err(|e| e.to_string())?;
                 println!("Sent DSL via Craft Link: {rep}");
             }
+        }
+        Commands::KbAnnotate {
+            symbol,
+            context_json,
+            kb_overlay,
+        } => {
+            let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+            let sbx = PathSandbox::new(Some(cwd), None, DEFAULT_MAX_FILE_BYTES)
+                .map_err(|e| e.to_string())?;
+            let ctx = craftbio_kb::load_context_or_session(&sbx, context_json.as_deref())
+                .map_err(|e| e.to_string())?;
+            let (kb, warnings) = craftbio_kb::mount_kb_overlays_or_default(&sbx, &kb_overlay)
+                .map_err(|e| e.to_string())?;
+            let dossier = craftbio_kb::kb_structure_target_dossier(&kb, &symbol, ctx.as_ref());
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "kb_structure_dossier": dossier,
+                    "mount_warnings": warnings,
+                }))
+                .map_err(|e| e.to_string())?
+            );
         }
         Commands::Mcp {
             read_root,

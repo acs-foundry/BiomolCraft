@@ -534,31 +534,63 @@ impl BiomolCraftApp {
                     path,
                     source_app,
                     module_hint,
-                } => {
-                    self.open_path_input = path.clone();
-                    match self.session.load_structure_file(&PathBuf::from(&path)) {
-                        Ok(msg) => {
-                            self.console_log
-                                .push(format!("[Craft Link ← {source_app}] {msg}"));
-                            self.status_line = msg;
-                            if let Some(m) = module_hint {
-                                self.run_dsl(&format!("module {m}"));
+                } => match validate_craft_link_input_path(&path, CRAFT_LINK_STRUCT_EXTS) {
+                    Ok(safe_path) => {
+                        self.open_path_input = safe_path.display().to_string();
+                        match self.session.load_structure_file(&safe_path) {
+                            Ok(msg) => {
+                                self.console_log
+                                    .push(format!("[Craft Link ← {source_app}] {msg}"));
+                                self.status_line = msg;
+                                if let Some(m) = module_hint {
+                                    if is_safe_craft_link_module_hint(&m) {
+                                        self.run_dsl(&format!("module {m}"));
+                                    } else {
+                                        self.console_log.push(format!(
+                                            "[Craft Link BLOCKED ← {source_app}] rejected unsafe module_hint '{m}'"
+                                        ));
+                                    }
+                                }
                             }
+                            Err(e) => self.console_log.push(format!("[Craft Link ERROR] {e}")),
                         }
-                        Err(e) => self.console_log.push(format!("[Craft Link ERROR] {e}")),
                     }
-                }
+                    Err(reason) => {
+                        self.console_log.push(format!(
+                            "[Craft Link BLOCKED ← {source_app}] OpenPdb rejected: {reason}"
+                        ));
+                    }
+                },
                 InboundLinkCommand::LoadTrajectory {
                     pdb_path,
                     dcd_path,
                     source_app,
                 } => {
-                    self.open_path_input = pdb_path.clone();
-                    if let Ok(msg) = self.session.load_structure_file(&PathBuf::from(&pdb_path)) {
-                        self.console_log
-                            .push(format!("[Craft Link ← {source_app}] {msg}"));
-                        self.run_dsl(&format!("load_dcd {dcd_path}"));
-                        self.playing_trajectory = true;
+                    let safe_pdb =
+                        validate_craft_link_input_path(&pdb_path, CRAFT_LINK_STRUCT_EXTS);
+                    let safe_traj = validate_craft_link_input_path(&dcd_path, CRAFT_LINK_TRAJ_EXTS);
+                    match (safe_pdb, safe_traj) {
+                        (Ok(pdb_p), Ok(traj_p)) => {
+                            let traj_str = traj_p.display().to_string();
+                            if traj_str.contains([';', '\n', '\r', '"']) {
+                                self.console_log.push(format!(
+                                    "[Craft Link BLOCKED ← {source_app}] rejected trajectory path with control/separator chars"
+                                ));
+                            } else {
+                                self.open_path_input = pdb_p.display().to_string();
+                                if let Ok(msg) = self.session.load_structure_file(&pdb_p) {
+                                    self.console_log
+                                        .push(format!("[Craft Link ← {source_app}] {msg}"));
+                                    self.run_dsl(&format!("load_dcd \"{traj_str}\""));
+                                    self.playing_trajectory = true;
+                                }
+                            }
+                        }
+                        (Err(e), _) | (_, Err(e)) => {
+                            self.console_log.push(format!(
+                                "[Craft Link BLOCKED ← {source_app}] LoadTrajectory rejected: {e}"
+                            ));
+                        }
                     }
                 }
                 InboundLinkCommand::LoadScene(doc) => {
@@ -567,7 +599,18 @@ impl BiomolCraftApp {
                             self.session
                                 .load_structure_text(&doc.title, raw, doc.pdb_path.clone());
                     } else if let Some(ref p) = doc.pdb_path {
-                        let _ = self.session.load_structure_file(&PathBuf::from(p));
+                        match validate_craft_link_input_path(p, CRAFT_LINK_STRUCT_EXTS) {
+                            Ok(safe_p) => {
+                                let _ = self.session.load_structure_file(&safe_p);
+                            }
+                            Err(reason) => {
+                                self.console_log.push(format!(
+                                    "[Craft Link BLOCKED ← {}] LoadScene pdb_path rejected: {reason}",
+                                    doc.source_app
+                                ));
+                                continue;
+                            }
+                        }
                     }
                     self.session.render_opts.representation = doc.representation;
                     self.session.render_opts.color_scheme = doc.color_scheme;
@@ -606,9 +649,17 @@ impl BiomolCraftApp {
                     command,
                     source_app,
                 } => {
-                    self.console_log
-                        .push(format!("[Craft Link ← {source_app}] DSL: {command}"));
-                    self.run_dsl(&command);
+                    // Audit F3-05 / B1: external Craft Link peers may only execute sandbox-vetted
+                    // visualization/analysis DSL verbs — never filesystem/export/movie verbs.
+                    if let Err(why) = biomol_script::vet_dsl_for_sandbox(&command) {
+                        self.console_log.push(format!(
+                            "[Craft Link BLOCKED ← {source_app}] DSL rejected: {why}"
+                        ));
+                    } else {
+                        self.console_log
+                            .push(format!("[Craft Link ← {source_app}] DSL: {command}"));
+                        self.run_dsl(&command);
+                    }
                 }
             }
         }
@@ -5021,6 +5072,60 @@ fn main() -> eframe::Result<()> {
     )
 }
 
+const CRAFT_LINK_STRUCT_EXTS: &[&str] = &["pdb", "ent", "cif", "mmcif", "pdbqt"];
+const CRAFT_LINK_TRAJ_EXTS: &[&str] = &["dcd", "xtc"];
+const CRAFT_LINK_MAX_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Validate a path arriving over Craft Link IPC before reading it in the GUI (audit F3-05 / B1):
+/// forbids NUL bytes, `..` traversal components, symlinks, non-regular files (FIFOs/devices),
+/// unexpected file extensions, and oversized files.
+fn validate_craft_link_input_path(raw: &str, allowed_exts: &[&str]) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("empty or NUL-containing path".to_string());
+    }
+    let path = PathBuf::from(trimmed);
+    for comp in path.components() {
+        if matches!(comp, std::path::Component::ParentDir) {
+            return Err(format!("path traversal '..' rejected in '{trimmed}'"));
+        }
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    if !allowed_exts.iter().any(|allowed| *allowed == ext) {
+        return Err(format!(
+            "extension '.{ext}' not allowed over Craft Link (expected one of: {})",
+            allowed_exts.join(", ")
+        ));
+    }
+    let meta = std::fs::symlink_metadata(&path)
+        .map_err(|e| format!("cannot stat '{}': {e}", path.display()))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("symbolic link rejected: '{}'", path.display()));
+    }
+    if !meta.file_type().is_file() {
+        return Err(format!("non-regular file rejected: '{}'", path.display()));
+    }
+    if meta.len() > CRAFT_LINK_MAX_BYTES {
+        return Err(format!(
+            "file exceeds Craft Link size ceiling ({} > {CRAFT_LINK_MAX_BYTES} bytes)",
+            meta.len()
+        ));
+    }
+    Ok(path)
+}
+
+fn is_safe_craft_link_module_hint(hint: &str) -> bool {
+    !hint.is_empty()
+        && hint.len() <= 32
+        && hint
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5032,5 +5137,50 @@ mod tests {
         if let Some(srv) = app.link_server {
             srv.shutdown();
         }
+    }
+
+    #[test]
+    fn craft_link_guards_block_traversal_symlinks_bad_exts_and_module_injection()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let base = std::env::temp_dir().join(format!("biomol_cl_guard_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base)?;
+        let ok_pdb = base.join("ok.pdb");
+        std::fs::write(&ok_pdb, b"HEADER TEST\nEND\n")?;
+        let bad_ext = base.join("secret.txt");
+        std::fs::write(&bad_ext, b"SECRET")?;
+
+        assert!(
+            validate_craft_link_input_path(&ok_pdb.display().to_string(), CRAFT_LINK_STRUCT_EXTS)
+                .is_ok()
+        );
+        assert!(
+            validate_craft_link_input_path(&bad_ext.display().to_string(), CRAFT_LINK_STRUCT_EXTS)
+                .is_err()
+        );
+        assert!(validate_craft_link_input_path("/etc/passwd", CRAFT_LINK_STRUCT_EXTS).is_err());
+        assert!(validate_craft_link_input_path("../escape.pdb", CRAFT_LINK_STRUCT_EXTS).is_err());
+        assert!(validate_craft_link_input_path("bad\0.pdb", CRAFT_LINK_STRUCT_EXTS).is_err());
+
+        #[cfg(unix)]
+        {
+            let link = base.join("link.pdb");
+            std::os::unix::fs::symlink(&ok_pdb, &link)?;
+            assert!(
+                validate_craft_link_input_path(&link.display().to_string(), CRAFT_LINK_STRUCT_EXTS)
+                    .is_err()
+            );
+        }
+
+        assert!(is_safe_craft_link_module_hint("antibodies"));
+        assert!(!is_safe_craft_link_module_hint(
+            "antibodies; save /tmp/pwn.pdb"
+        ));
+        assert!(!is_safe_craft_link_module_hint(""));
+        assert!(biomol_script::vet_dsl_for_sandbox("save /tmp/pwn.pdb").is_err());
+        assert!(biomol_script::vet_dsl_for_sandbox("color mlp; hbonds 3.5").is_ok());
+
+        let _ = std::fs::remove_dir_all(&base);
+        Ok(())
     }
 }
