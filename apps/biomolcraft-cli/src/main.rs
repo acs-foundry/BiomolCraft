@@ -1941,7 +1941,9 @@ fn run() -> Result<(), String> {
             read_root,
             write_root,
         } => {
-            let sbx = PathSandbox::new(read_root, write_root, DEFAULT_MAX_FILE_BYTES)
+            let (eff_read, eff_write) =
+                craftbio_sandbox::resolve_sandbox_roots("BIOMOLCRAFT", read_root, write_root);
+            let sbx = PathSandbox::new(eff_read, eff_write, DEFAULT_MAX_FILE_BYTES)
                 .map_err(|e| e.to_string())?;
             mcp::run_mcp_stdio(sbx)?;
         }
