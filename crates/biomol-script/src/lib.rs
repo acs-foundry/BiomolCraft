@@ -3961,7 +3961,7 @@ impl BiomolSession {
                     self.measurements_log.join("\n")
                 })
             }
-            "axis" => {
+            "axis" | "define_axis" => {
                 let mol = self
                     .active_molecule()
                     .ok_or_else(|| ScriptError::Command("no biomolecule loaded".to_string()))?;
@@ -4014,7 +4014,7 @@ impl BiomolSession {
                 self.dirty_geometry = true;
                 Ok(msg)
             }
-            "plane" => {
+            "plane" | "define_plane" => {
                 let mol = self
                     .active_molecule()
                     .ok_or_else(|| ScriptError::Command("no biomolecule loaded".to_string()))?;
@@ -4210,7 +4210,7 @@ impl BiomolSession {
                     tf.rmsd_a, tf.aligned_pairs
                 ))
             }
-            "msa" => {
+            "msa" | "matchalign" => {
                 if self.models.is_empty() {
                     return Err(ScriptError::Command("no biomolecule loaded".to_string()));
                 }
@@ -4325,6 +4325,13 @@ impl BiomolSession {
                 ))
             }
             "movie" => {
+                const MAX_MOVIE_FRAMES: usize = 240;
+                const MIN_MOVIE_DIM: u32 = 64;
+                const MAX_MOVIE_DIM: u32 = 1920;
+                const MAX_MOVIE_PIXELS: u64 = 1920 * 1080;
+                const MAX_MOVIE_TOTAL_PIXELS: u64 = 128_000_000; // ~512 MiB RGBA across all frames
+                const MAX_MOVIE_FPS: u16 = 60;
+
                 let toks: Vec<&str> = rest.split_whitespace().collect();
                 if toks.len() < 2 {
                     return Err(ScriptError::Command(
@@ -4338,6 +4345,44 @@ impl BiomolSession {
                 let width: u32 = toks.get(3).and_then(|s| s.parse().ok()).unwrap_or(640);
                 let height: u32 = toks.get(4).and_then(|s| s.parse().ok()).unwrap_or(480);
                 let fps: u16 = toks.get(5).and_then(|s| s.parse().ok()).unwrap_or(12);
+
+                if n_frames == 0 || n_frames > MAX_MOVIE_FRAMES {
+                    return Err(ScriptError::Command(format!(
+                        "movie frame count {n_frames} out of range (1..={MAX_MOVIE_FRAMES})"
+                    )));
+                }
+                let frame_pixels = u64::from(width).saturating_mul(u64::from(height));
+                if !(MIN_MOVIE_DIM..=MAX_MOVIE_DIM).contains(&width)
+                    || !(MIN_MOVIE_DIM..=MAX_MOVIE_DIM).contains(&height)
+                    || frame_pixels > MAX_MOVIE_PIXELS
+                {
+                    return Err(ScriptError::Command(format!(
+                        "movie resolution {width}x{height} out of bounds ({MIN_MOVIE_DIM}..={MAX_MOVIE_DIM} per axis, max {MAX_MOVIE_PIXELS} pixels/frame)"
+                    )));
+                }
+                if fps == 0 || fps > MAX_MOVIE_FPS {
+                    return Err(ScriptError::Command(format!(
+                        "movie fps {fps} out of range (1..={MAX_MOVIE_FPS})"
+                    )));
+                }
+                let effective_frames = match mode.as_str() {
+                    "morph" | "trajectory" | "traj" => {
+                        let total = self.active_molecule().map_or(0, |m| m.frames.len());
+                        if total > MAX_MOVIE_FRAMES {
+                            return Err(ScriptError::Command(format!(
+                                "trajectory has {total} frames, exceeding movie limit ({MAX_MOVIE_FRAMES})"
+                            )));
+                        }
+                        total.max(1)
+                    }
+                    _ => n_frames,
+                };
+                let total_pixels = frame_pixels.saturating_mul(effective_frames as u64);
+                if total_pixels > MAX_MOVIE_TOTAL_PIXELS {
+                    return Err(ScriptError::Command(format!(
+                        "movie pixel budget exceeded ({effective_frames} frames @ {width}x{height} = {total_pixels} px > {MAX_MOVIE_TOTAL_PIXELS} max)"
+                    )));
+                }
 
                 let frames_rgba = match mode.as_str() {
                     "turn" | "turntable" => {
@@ -5370,23 +5415,12 @@ $$$$
 mod sandbox_confinement_tests {
     use super::*;
 
-    /// Aliases that `COMMAND_REGISTRY` advertises through `help`, `[TAB]` autocomplete and
-    /// the Ctrl+K palette, but that `execute_single_cmd` has no arm for: typing them gives
-    /// "unknown DSL command". They are classified as compute verbs so the capability tables
-    /// remain exhaustive; they are skipped below because the gap is in the interpreter, not
-    /// in the classification. Remove them from here once the interpreter accepts them.
-    const REGISTRY_ONLY_ALIASES: &[&str] = &["define_axis", "define_plane", "matchalign"];
-
     /// The whitelist is only as good as its spelling: a typo would silently drop a verb,
     /// and a verb the interpreter no longer has would rot there. Check both against the
     /// interpreter itself rather than against the registry table.
     #[test]
     fn every_classified_verb_is_understood_by_the_interpreter() {
-        for verb in COMPUTE_VERBS
-            .iter()
-            .chain(FILESYSTEM_VERBS.iter())
-            .filter(|v| !REGISTRY_ONLY_ALIASES.contains(*v))
-        {
+        for verb in COMPUTE_VERBS.iter().chain(FILESYSTEM_VERBS.iter()) {
             let mut sess = BiomolSession::default();
             let err = sess
                 .execute_dsl(verb)
@@ -5398,6 +5432,47 @@ mod sandbox_confinement_tests {
                 "verb '{verb}' is classified but the interpreter does not know it: {err}"
             );
         }
+    }
+
+    #[test]
+    fn movie_dsl_enforces_frame_resolution_and_pixel_budget_caps() {
+        let mut sess = BiomolSession::default();
+        let err_frames = sess
+            .execute_dsl("movie turn /tmp/unused.gif 500 640 480 12")
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(
+            err_frames.contains("frame count"),
+            "expected frame cap error, got: {err_frames}"
+        );
+        let err_res = sess
+            .execute_dsl("movie turn /tmp/unused.gif 10 4096 4096 12")
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(
+            err_res.contains("resolution"),
+            "expected resolution cap error, got: {err_res}"
+        );
+        let err_budget = sess
+            .execute_dsl("movie turn /tmp/unused.gif 200 1920 1080 12")
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(
+            err_budget.contains("pixel budget"),
+            "expected pixel budget cap error, got: {err_budget}"
+        );
+        let err_fps = sess
+            .execute_dsl("movie turn /tmp/unused.gif 10 640 480 0")
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(
+            err_fps.contains("fps"),
+            "expected fps cap error, got: {err_fps}"
+        );
     }
 
     /// The lexer tricks that defeated the old substring blacklist, as reproduced in the audit.

@@ -1037,9 +1037,6 @@ pub const COMPUTE_VERBS: &[&str] = &[
     "dihedral",
     "measure",
     "axis",
-    // Registry-only aliases: advertised by `help`/autocomplete but not yet implemented in
-    // the interpreter's command match. Classified as compute so the capability tables stay
-    // exhaustive; see REGISTRY_ONLY_ALIASES in the tests.
     "define_axis",
     "define_plane",
     "matchalign",

@@ -1,9 +1,9 @@
-# BiomolCraft v0.2.1
+# BiomolCraft v1.3.0
 
 **Pure-Rust Biomolecular 3D Visualization, Interactive Modeling, Hybrid GPU Physics & Modular Design Studio** — the self-contained flagship biomolecular hub of the **CraftBio** suite (Schrödinger Maestro / BioLuminate / OpenEye / UCSF ChimeraX / PyMOL replacement), aligned with **`storytold/craft-libs`** (`Craft Link v1` IPC + `craft-mcp-server`) and **`acs-foundry/craftbio-libs`**.
 
 ## Architecture & Built-In Loadable Modules (13-Crate Self-Contained Workspace)
-- **Core Biomolecular 3D Engine (`craftbio-viewport`, `wgpu 24 + WGSL`):** GPU ray-cast sphere & capsule impostors, DSSP protein ribbons, **ncRNA/mRNA/DNA backbone ribbons + 3D base-pair rungs**, molecular surfaces colored by **3D ESP** / **3D SAP** / **pLDDT**, ChimeraX-style silhouettes, click-to-pick ray casting, interactive trajectory playback timeline (`.dcd` + multi-MODEL PDB), and deterministic headless **4K PNG** export.
+- **Core Biomolecular 3D Engine (`craftbio-viewport`, `wgpu 30 + WGSL`):** GPU ray-cast sphere & capsule impostors, DSSP protein ribbons, **ncRNA/mRNA/DNA backbone ribbons + 3D base-pair rungs**, molecular surfaces colored by **3D ESP** / **3D SAP** / **pLDDT**, ChimeraX-style silhouettes, click-to-pick ray casting, interactive trajectory playback timeline (`.dcd` + multi-MODEL PDB), and deterministic headless **4K PNG** export.
 - **Interactive 3D Modeling (`biomol-model`):** PyMOL-style Dunbrack rotamer mutagenesis with live steric clash discs & automatic repacking, ChimeraX-style Smith-Waterman + Kabsch iterative MatchMaker alignment, ISOLDE-lite local MM energy minimization, and transactional Undo/Redo.
 - **Hybrid 2-Tier Biomolecular Physics (`biomol-physics`):**
   - **Tier 1 (Pure Rust, `0` external deps):** Anisotropic Network Model (**ANM**) normal modes + hinge detection + 3D porcupine arrows + animation frames, Still **GB/SA** solvation + 3D dipole moment + interface `ΔG_bind`, and local Langevin MD.
@@ -14,7 +14,7 @@
   - **Enzymes & Protein Engineering (`biomol-enzyme`):** Catalytic triads/dyads, metal/cofactor coordination spheres, ray-marched **3D translucent substrate access tunnels**, thermostabilizing disulfide bridge design, and `ΔΔG_fold`.
   - **ADCs & Biologics PK/TMDD (`bio-adc` / `bio-engine`):** 3D solvent-accessible surface conjugation site mapping + live `AdmetCraft` payload audit + 84-day Minimal-PBPK/FcRn/TMDD simulation.
   - **Unified Protein Design (`biomol-modules::protein_design`):** Offline DBTL campaign planner for enzymes, antibodies, binders and other proteins; stages redesign/de novo routes, reuses the local ProteinMPNN bridge when available, emits canonical-residue FASTA plus `biomolcraft.protein-design-transfer.v1` records for Craft Link handoff, and states prediction/error limits explicitly.
-- **Craft Link v1 Inter-App IPC (`storytold/craft-libs::craft-ipc`) & MCP (`craft-mcp-server`):** Live authenticated local Unix-socket scene & trajectory sync with `DockCraft`, `ChemCraft`, `AdmetCraft`, and ArtCraft apps + **11 hardened MCP tools** (including live PNG viewport rendering!).
+- **Craft Link v1 Inter-App IPC (`storytold/craft-libs::craft-ipc`) & MCP (`craft-mcp-server`):** Live authenticated local Unix-socket scene & trajectory sync with `DockCraft`, `ChemCraft`, `AdmetCraft`, and ArtCraft apps + **30 hardened MCP tools** (including live PNG viewport rendering!).
 
 ## Quick Start
 ```bash
@@ -57,5 +57,7 @@ Every candidate also carries an **evidence ledger** (`evidence.json` / `evidence
 shows the compact confidence summary as canvas provenance and still applies its own
 ComplianceGate at compile/handoff time.
 
-## License
+## License & Trademarks
 Dual-licensed under `MIT` or `Apache-2.0`.
+
+*All third-party product and software names (including Schrödinger Maestro, BioLuminate, OpenEye, UCSF ChimeraX, PyMOL, OpenMM, ProteinMPNN, RFdiffusion, Boltz-2, and Chai-1) are trademarks or registered trademarks of their respective owners; BiomolCraft is an independent clean-room project with no affiliation or endorsement.*
