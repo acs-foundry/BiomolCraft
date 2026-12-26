@@ -16,9 +16,9 @@ pub use aggregation::{
 };
 pub use edit3d::{
     AddHydrogensReport, BondRotReport, SwapNaReport, TugSculptReport, add_polar_hydrogens_ph,
-    build_de_novo_peptide_3d, build_de_novo_rna_helix_3d, combine_biomolecules,
-    delete_atoms_by_mask, evaluate_local_binding_proxy, rename_chain, renumber_chain,
-    rotate_bond_torsion, swapna_nucleotide_3d, tug_atom_with_sculpting,
+    build_de_novo_peptide_3d, build_de_novo_rna_from_dot_bracket_3d, build_de_novo_rna_helix_3d,
+    combine_biomolecules, delete_atoms_by_mask, evaluate_local_binding_proxy, rename_chain,
+    renumber_chain, rotate_bond_torsion, swapna_nucleotide_3d, tug_atom_with_sculpting,
 };
 pub use inspect::{
     ChainInfoSummary, MissingGap, StructureInfoReport, TruncatedSidechain,
@@ -48,6 +48,8 @@ pub enum ModelError {
     ResidueNotFound(char, i32),
     #[error("unsupported target amino acid '{0}'")]
     InvalidAminoAcid(char),
+    #[error("invalid RNA dot-bracket topology: {0}")]
+    InvalidDotBracket(String),
 }
 
 /// Backbone conformational bin used to order backbone-dependent Dunbrack rotamers.
@@ -1328,16 +1330,33 @@ END
 
     #[test]
     fn wave6_swapna_bond_rot_tug_builders_and_edit_ops() -> Result<(), Box<dyn std::error::Error>> {
-        // 1. De novo 3D A-form RNA duplex + swapna G -> A
-        let mut rna = build_de_novo_rna_helix_3d("GCGCUAGC", 'X')?;
+        // 1. De novo 3D A-form RNA duplex + clash-free geometry + dot-bracket hairpin + swapna G -> A
+        let mut rna = build_de_novo_rna_helix_3d("GGGCUUCGGCCC", 'A')?;
         assert_eq!(rna.chains.len(), 2);
-        let sw = swapna_nucleotide_3d(&mut rna, 'X', 1, 'A')?;
+        assert_eq!(rna.base_pairs.len(), 12);
+        let prep_duplex = audit_structure_prep(&rna);
+        assert_eq!(
+            prep_duplex.steric_clash_pairs, 0,
+            "A-form RNA duplex must have zero inter-residue clashes <1.85 A"
+        );
+        assert!(rna.atoms.iter().any(|a| a.name == "OP1"));
+
+        let hairpin = build_de_novo_rna_from_dot_bracket_3d("GGGCUUCGGCCC", "((((....))))", 'A')?;
+        assert_eq!(hairpin.chains.len(), 1);
+        assert_eq!(hairpin.base_pairs.len(), 4);
+        let prep_hp = audit_structure_prep(&hairpin);
+        assert_eq!(
+            prep_hp.steric_clash_pairs, 0,
+            "RNA dot-bracket hairpin must have zero inter-residue clashes <1.85 A"
+        );
+
+        let sw = swapna_nucleotide_3d(&mut rna, 'A', 1, 'A')?;
         assert_eq!(sw.wild_type, 'G');
         assert_eq!(sw.mutant, 'A');
         assert!(
             rna.atoms
                 .iter()
-                .any(|a| a.chain == 'X' && a.res_seq == 1 && a.name == "N6")
+                .any(|a| a.chain == 'A' && a.res_seq == 1 && a.name == "N6")
         );
 
         // 2. De novo 3D alpha-helix + addh + bond_rot + tug + renumber + rename + combine + delete

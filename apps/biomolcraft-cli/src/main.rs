@@ -18,8 +18,9 @@ use biomol_enzyme::{
     render_dms_heatmap_svg, render_dms_markdown, render_enzyme_markdown, run_dms_scan_with_backend,
 };
 use biomol_model::{
-    audit_structure_prep, build_de_novo_peptide_3d, build_de_novo_rna_helix_3d, minimize_local_mm,
-    mutate_and_repack_best_rotamer, mutate_residue_3d, swapna_nucleotide_3d,
+    audit_structure_prep, build_de_novo_peptide_3d, build_de_novo_rna_from_dot_bracket_3d,
+    build_de_novo_rna_helix_3d, minimize_local_mm, mutate_and_repack_best_rotamer,
+    mutate_residue_3d, swapna_nucleotide_3d,
 };
 use biomol_modules::{
     ExternalEvidence, ProteinDesignGoal, ProteinDesignRequest, ProteinDesignStrategy,
@@ -564,12 +565,17 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Build a de novo 3D polypeptide (`helix|sheet|extended`) or A-form RNA duplex (`rna`).
+    /// Build a de novo 3D polypeptide (`helix|sheet|extended`) or A-form RNA duplex/hairpin (`rna`).
     Build {
         #[arg(long, default_value = "helix", help = "helix | sheet | extended | rna")]
         kind: String,
         #[arg(long)]
         seq: String,
+        #[arg(
+            long,
+            help = "Optional Vienna dot-bracket secondary structure for single-chain RNA hairpin/loop/G4 (`--kind rna`)"
+        )]
+        dot_bracket: Option<String>,
         #[arg(long, default_value_t = 'A')]
         chain: char,
         #[arg(long)]
@@ -2241,12 +2247,17 @@ fn run() -> Result<(), String> {
         Commands::Build {
             kind,
             seq,
+            dot_bracket,
             chain,
             out_pdb,
             out_png,
         } => {
             let mol = if kind.eq_ignore_ascii_case("rna") || kind.eq_ignore_ascii_case("duplex") {
-                build_de_novo_rna_helix_3d(&seq, chain)
+                if let Some(db) = dot_bracket.as_deref() {
+                    build_de_novo_rna_from_dot_bracket_3d(&seq, db, chain)
+                } else {
+                    build_de_novo_rna_helix_3d(&seq, chain)
+                }
             } else {
                 build_de_novo_peptide_3d(&seq, &kind, chain)
             }

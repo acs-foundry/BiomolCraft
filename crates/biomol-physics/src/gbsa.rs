@@ -34,6 +34,59 @@ pub struct GbSaReport {
     pub delta_e_vdw_kcal: Option<f64>,
     pub delta_e_sa_kcal: Option<f64>,
     pub top_interface_hotspots: Vec<(String, f64)>,
+    #[serde(default)]
+    pub ionic_strength_note: String,
+}
+
+/// Normalize physiological (pH 7.4) nucleic acid phosphate charges (`-1.0 e` per phosphodiester)
+/// on RNA/DNA residues (`A/C/G/U/DA/DC/DG/DT`) so GB/SA solvation & dipole reflect polyanionic
+/// backbones even when a PDB omits explicit `OP1`/`OP2` atoms.
+fn with_canonical_nucleic_phosphate_charges(mol: &Biomolecule) -> (Biomolecule, bool) {
+    let mut charged = mol.clone();
+    let mut has_nucleic = false;
+    for ch in &mol.chains {
+        for r in &ch.residues {
+            if !matches!(r.class, ResidueClass::Rna | ResidueClass::Dna) {
+                continue;
+            }
+            has_nucleic = true;
+            let op_indices: Vec<usize> = r
+                .atom_indices
+                .iter()
+                .copied()
+                .filter(|&idx| {
+                    matches!(
+                        charged.atoms[idx].name.as_str(),
+                        "OP1" | "OP2" | "O1P" | "O2P"
+                    )
+                })
+                .collect();
+            let p_idx = r
+                .atom_indices
+                .iter()
+                .copied()
+                .find(|&idx| charged.atoms[idx].name == "P");
+
+            // Reset backbone sugar/phosphate partial charges first so each phosphate sums to exact -1.0 e
+            for &idx in &r.atom_indices {
+                if matches!(
+                    charged.atoms[idx].name.as_str(),
+                    "P" | "OP1" | "OP2" | "O1P" | "O2P" | "O3'" | "O5'" | "O2'"
+                ) {
+                    charged.atoms[idx].formal_charge = 0.0;
+                }
+            }
+            if !op_indices.is_empty() {
+                let share = -1.0 / (op_indices.len() as f64);
+                for idx in op_indices {
+                    charged.atoms[idx].formal_charge = share;
+                }
+            } else if let Some(pi) = p_idx {
+                charged.atoms[pi].formal_charge = -1.0;
+            }
+        }
+    }
+    (charged, has_nucleic)
 }
 
 fn eval_subset_gbsa(mol: &Biomolecule, indices: &[usize]) -> GbSaEnergyTerms {
@@ -150,6 +203,9 @@ pub fn compute_gbsa_energy(
     chains_a: Option<&[char]>,
     chains_b: Option<&[char]>,
 ) -> GbSaReport {
+    let (charged_mol, has_nucleic) = with_canonical_nucleic_phosphate_charges(mol);
+    let mol = &charged_mol;
+
     let polymer_idx: Vec<usize> = mol
         .atoms
         .iter()
@@ -261,6 +317,14 @@ pub fn compute_gbsa_energy(
         (None, None, None, None, Vec::new())
     };
 
+    let ionic_strength_note = if has_nucleic {
+        "Implicit Still GB/SA (eps_in=2.0, eps_w=78.5); nucleic phosphates assigned -1.0 e each (reference 150 mM NaCl / implicit Mg2+ screening; explicit counterions not modeled)."
+            .to_string()
+    } else {
+        "Implicit Still GB/SA (eps_in=2.0, eps_w=78.5; physiological 150 mM NaCl reference)."
+            .to_string()
+    };
+
     GbSaReport {
         title: mol.title.clone(),
         complex_energy,
@@ -272,5 +336,6 @@ pub fn compute_gbsa_energy(
         delta_e_vdw_kcal: d_vdw,
         delta_e_sa_kcal: d_sa,
         top_interface_hotspots: hotspots,
+        ionic_strength_note,
     }
 }

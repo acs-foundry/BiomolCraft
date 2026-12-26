@@ -86,6 +86,13 @@ pub fn render_gbsa_markdown(rep: &GbSaReport) -> String {
         rep.complex_energy.e_sa_nonpolar_kcal,
         rep.complex_energy.total_sasa_a2
     );
+    if !rep.ionic_strength_note.is_empty() {
+        let _ = writeln!(
+            md,
+            "- **Solvent / Ionic Strength:** {}",
+            rep.ionic_strength_note
+        );
+    }
     if let Some(dg) = rep.delta_g_bind_kcal {
         let _ = writeln!(
             md,
@@ -190,6 +197,26 @@ mod tests {
 
         let svg = render_rmsd_trace_svg("Test <RMSD>", &[0.0, 0.3, 0.5]);
         assert!(svg.contains("&lt;RMSD&gt;"));
+
+        // Verify nucleic acid phosphate formal charge (-1.0 e per residue) & ionic strength note
+        let rna_pdb = "\
+ATOM      1  P     G A   1       9.400   0.000  -0.650  1.00 88.00           P
+ATOM      2  OP1   G A   1      10.520   0.000  -1.430  1.00 88.00           O
+ATOM      3  OP2   G A   1      10.520   0.000   0.130  1.00 88.00           O
+ATOM      4  C1'   G A   1       5.400   0.000   0.000  1.00 88.00           C
+ATOM      5  P     C A   2       7.900   5.080   2.600  1.00 88.00           P
+ATOM      6  C1'   C A   2       4.540   2.920   3.250  1.00 88.00           C
+END
+";
+        let rna_mol = parse_pdb("rna_gbsa_test", rna_pdb)?;
+        let rna_gbsa = compute_gbsa_energy(&rna_mol, None, None);
+        assert!(
+            (rna_gbsa.dipole.net_charge_e - (-2.0)).abs() < 1e-6,
+            "expected -2.0 e across 2 RNA phosphates (with and without explicit OP1/OP2), got {}",
+            rna_gbsa.dipole.net_charge_e
+        );
+        assert!(rna_gbsa.complex_energy.e_gb_polar_kcal < -10.0);
+        assert!(rna_gbsa.ionic_strength_note.contains("150 mM NaCl"));
         Ok(())
     }
 }

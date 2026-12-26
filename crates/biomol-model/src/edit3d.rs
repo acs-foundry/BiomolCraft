@@ -694,8 +694,123 @@ pub fn build_de_novo_peptide_3d(
     Ok(mol)
 }
 
+/// Canonical pH 7.4 nucleic phosphate charge (`-1.0 e` split evenly across `OP1`/`OP2`).
+fn canonical_rna_atom_charge(atom_name: &str) -> f64 {
+    match atom_name {
+        "OP1" | "OP2" => -0.5,
+        _ => 0.0,
+    }
+}
+
+/// Push a single clash-free A-form RNA nucleotide (backbone `P, OP1, OP2, O5', C4', O3', C1'` +
+/// planar nucleobase rotated to align its Watson-Crick edge perpendicular to `u_in`).
+#[allow(clippy::too_many_arguments)]
+fn push_aform_rna_nucleotide(
+    atoms: &mut Vec<Atom>,
+    ch: char,
+    rseq: i32,
+    base: char,
+    ang: f64,
+    z: f64,
+    inward_sign: f64,
+    emit_phosphate: bool,
+) {
+    let ca = ang.cos();
+    let sa = ang.sin();
+    let rad_p = 9.4;
+    let rad_c4 = 8.1;
+    let rad_c1 = 5.4;
+    let p = [rad_p * ca, rad_p * sa, z - 0.65 * inward_sign];
+    // Tetrahedral non-bridging phosphate oxygens at ~1.48 A outward from P (clash-free)
+    let op1 = [
+        (rad_p + 1.12) * ca - 0.55 * sa,
+        (rad_p + 1.12) * sa + 0.55 * ca,
+        z - 0.65 * inward_sign - 0.78,
+    ];
+    let op2 = [
+        (rad_p + 1.12) * ca + 0.55 * sa,
+        (rad_p + 1.12) * sa - 0.55 * ca,
+        z - 0.65 * inward_sign + 0.78,
+    ];
+    let o5 = [8.75 * ca, 8.75 * sa, z - 0.20 * inward_sign];
+    let c4 = [rad_c4 * ca, rad_c4 * sa, z];
+    let o3 = [
+        8.35 * (ang + 0.20 * inward_sign).cos(),
+        8.35 * (ang + 0.20 * inward_sign).sin(),
+        z + 1.15 * inward_sign,
+    ];
+    let c1 = [rad_c1 * ca, rad_c1 * sa, z];
+
+    let rname = base.to_string();
+    let mut bb_atoms: Vec<(&'static str, &'static str, [f64; 3])> = Vec::with_capacity(7);
+    if emit_phosphate {
+        bb_atoms.push(("P", "P", p));
+        bb_atoms.push(("OP1", "O", op1));
+        bb_atoms.push(("OP2", "O", op2));
+    }
+    bb_atoms.push(("O5'", "O", o5));
+    bb_atoms.push(("C4'", "C", c4));
+    bb_atoms.push(("O3'", "O", o3));
+    bb_atoms.push(("C1'", "C", c1));
+
+    for (nm, el, coords) in bb_atoms {
+        atoms.push(Atom {
+            serial: atoms.len() + 1,
+            name: nm.to_string(),
+            element: el.to_string(),
+            res_name: rname.clone(),
+            res_code: base,
+            res_class: ResidueClass::Rna,
+            chain: ch,
+            res_seq: rseq,
+            icode: ' ',
+            coords,
+            occupancy: 1.0,
+            b_factor: 88.0,
+            formal_charge: canonical_rna_atom_charge(nm),
+            is_hetatm: false,
+        });
+    }
+
+    // Inward glycosidic unit vector toward helical axis + tangential base-plane axis.
+    // Rotate purines (+50 deg) and pyrimidines (+40 deg) in the base plane so Watson-Crick
+    // donor/acceptor edges face directly across at ~2.93 A with zero steric clashes (<1.85 A)
+    // and canonical C1'-C1' = 10.8 A.
+    let u_in = [-ca, -sa, 0.0];
+    let v_tan = [-sa * inward_sign, ca * inward_sign, 0.0];
+    let anchor_n = add3(c1, scale3(u_in, 1.47));
+    let rot_rad = if matches!(base, 'A' | 'G') {
+        50.0_f64.to_radians()
+    } else {
+        40.0_f64.to_radians()
+    };
+    let (cr, sr) = (rot_rad.cos(), rot_rad.sin());
+    for (nm, el, x, y) in idealized_base_2d(base) {
+        let rx = x * cr - y * sr;
+        let ry = x * sr + y * cr;
+        let pos = add3(anchor_n, add3(scale3(u_in, rx), scale3(v_tan, ry)));
+        atoms.push(Atom {
+            serial: atoms.len() + 1,
+            name: nm.to_string(),
+            element: el.to_string(),
+            res_name: rname.clone(),
+            res_code: base,
+            res_class: ResidueClass::Rna,
+            chain: ch,
+            res_seq: rseq,
+            icode: ' ',
+            coords: pos,
+            occupancy: 1.0,
+            b_factor: 88.0,
+            formal_charge: 0.0,
+            is_hetatm: false,
+        });
+    }
+}
+
 /// Build an idealized 3D **A-Form RNA Duplex** (`5'->3'` chain `chain_id` + antiparallel
-/// Watson-Crick complementary strand) with full backbone & planar nucleobases (`build rna <SEQ>`).
+/// Watson-Crick complementary strand) with clash-free backbone (`P/OP1/OP2/O5'/C4'/O3'/C1'`) &
+/// planar nucleobases (`build rna <SEQ>`).
 pub fn build_de_novo_rna_helix_3d(
     sequence: &str,
     chain_id: char,
@@ -720,80 +835,14 @@ pub fn build_de_novo_rna_helix_3d(
         _ => 'G',
     };
     let chain_b = if chain_id == 'A' { 'B' } else { 'A' };
-    let mut atoms = Vec::with_capacity(seq.len() * 34);
+    let mut atoms = Vec::with_capacity(seq.len() * 38);
     let twist = (360.0 / 11.0_f64).to_radians(); // A-form RNA: 11 bp/turn
-    let rise = 2.81_f64;
-
-    let mut push_nt = |ch: char, rseq: i32, base: char, ang: f64, z: f64, inward_sign: f64| {
-        let ca = ang.cos();
-        let sa = ang.sin();
-        let rad_p = 9.4;
-        let rad_c4 = 8.1;
-        let rad_c1 = 5.4;
-        let p = [rad_p * ca, rad_p * sa, z - 0.6 * inward_sign];
-        let o5 = [8.7 * ca, 8.7 * sa, z - 0.2 * inward_sign];
-        let c4 = [rad_c4 * ca, rad_c4 * sa, z];
-        let o3 = [
-            8.3 * (ang + 0.22).cos(),
-            8.3 * (ang + 0.22).sin(),
-            z + 1.1 * inward_sign,
-        ];
-        let c1 = [rad_c1 * ca, rad_c1 * sa, z];
-
-        let rname = base.to_string();
-        for (nm, el, coords) in [
-            ("P", "P", p),
-            ("O5'", "O", o5),
-            ("C4'", "C", c4),
-            ("O3'", "O", o3),
-            ("C1'", "C", c1),
-        ] {
-            atoms.push(Atom {
-                serial: atoms.len() + 1,
-                name: nm.to_string(),
-                element: el.to_string(),
-                res_name: rname.clone(),
-                res_code: base,
-                res_class: ResidueClass::Rna,
-                chain: ch,
-                res_seq: rseq,
-                icode: ' ',
-                coords,
-                occupancy: 1.0,
-                b_factor: 88.0,
-                formal_charge: approx_atom_charge(ResidueClass::Rna, base, nm),
-                is_hetatm: false,
-            });
-        }
-        // Inward glycosidic unit vector toward helical axis + tangential base-plane axis
-        let u_in = [-ca, -sa, 0.0];
-        let v_tan = [-sa * inward_sign, ca * inward_sign, 0.0];
-        let anchor_n = add3(c1, scale3(u_in, 1.47));
-        for (nm, el, x, y) in idealized_base_2d(base) {
-            let pos = add3(anchor_n, add3(scale3(u_in, x), scale3(v_tan, y * 0.7)));
-            atoms.push(Atom {
-                serial: atoms.len() + 1,
-                name: nm.to_string(),
-                element: el.to_string(),
-                res_name: rname.clone(),
-                res_code: base,
-                res_class: ResidueClass::Rna,
-                chain: ch,
-                res_seq: rseq,
-                icode: ' ',
-                coords: pos,
-                occupancy: 1.0,
-                b_factor: 88.0,
-                formal_charge: approx_atom_charge(ResidueClass::Rna, base, nm),
-                is_hetatm: false,
-            });
-        }
-    };
+    let rise = 3.25_f64;
 
     for (i, &b) in seq.iter().enumerate() {
         let ang = (i as f64) * twist;
         let z = (i as f64) * rise;
-        push_nt(chain_id, (i + 1) as i32, b, ang, z, 1.0);
+        push_aform_rna_nucleotide(&mut atoms, chain_id, (i + 1) as i32, b, ang, z, 1.0, true);
     }
     // Antiparallel complementary strand (5'->3' reversed along Z)
     let n = seq.len();
@@ -801,12 +850,255 @@ pub fn build_de_novo_rna_helix_3d(
         let pair_i = n - 1 - i;
         let ang = (pair_i as f64) * twist + PI;
         let z = (pair_i as f64) * rise;
-        push_nt(chain_b, (i + 1) as i32, comp(seq[pair_i]), ang, z, -1.0);
+        push_aform_rna_nucleotide(
+            &mut atoms,
+            chain_b,
+            (i + 1) as i32,
+            comp(seq[pair_i]),
+            ang,
+            z,
+            -1.0,
+            true,
+        );
     }
 
     let mol = finalize_biomolecule(
         format!("rna_duplex_{n}bp"),
         format!("Built 3D A-Form RNA Duplex ({n} bp)"),
+        atoms,
+        Vec::new(),
+        false,
+    )?;
+    Ok(mol)
+}
+
+/// Build a single-chain 3D RNA structure (hairpin, stem-loop, internal loop, or G4/unpaired motif)
+/// guided by a balanced Vienna dot-bracket secondary structure string (`build rna --dot-bracket`).
+pub fn build_de_novo_rna_from_dot_bracket_3d(
+    sequence: &str,
+    dot_bracket: &str,
+    chain_id: char,
+) -> Result<Biomolecule, ModelError> {
+    let seq: Vec<char> = sequence
+        .trim()
+        .to_ascii_uppercase()
+        .chars()
+        .filter_map(|c| match c {
+            'A' | 'U' | 'G' | 'C' => Some(c),
+            'T' => Some('U'),
+            _ => None,
+        })
+        .collect();
+    let db: Vec<char> = dot_bracket.trim().chars().collect();
+    if seq.len() < 2 {
+        return Err(ModelError::InvalidAminoAcid('?'));
+    }
+    if db.len() != seq.len() {
+        return Err(ModelError::InvalidDotBracket(format!(
+            "dot-bracket length {} does not match RNA sequence length {}",
+            db.len(),
+            seq.len()
+        )));
+    }
+
+    let n = seq.len();
+    let mut pair_of: Vec<Option<usize>> = vec![None; n];
+    let mut stack: Vec<usize> = Vec::new();
+    for (idx, &ch) in db.iter().enumerate() {
+        match ch {
+            '(' => stack.push(idx),
+            ')' => {
+                let open = stack.pop().ok_or_else(|| {
+                    ModelError::InvalidDotBracket(format!(
+                        "unmatched closing ')' at 1-based position {}",
+                        idx + 1
+                    ))
+                })?;
+                pair_of[open] = Some(idx);
+                pair_of[idx] = Some(open);
+            }
+            '.' => {}
+            other => {
+                return Err(ModelError::InvalidDotBracket(format!(
+                    "unsupported dot-bracket symbol '{other}' (expected '(', ')', or '.')"
+                )));
+            }
+        }
+    }
+    if !stack.is_empty() {
+        return Err(ModelError::InvalidDotBracket(
+            "unbalanced dot-bracket string: unclosed '('".to_string(),
+        ));
+    }
+
+    // Assign helical rung index to every base pair (5' -> 3' along opening positions)
+    let mut rung_of: Vec<Option<(usize, bool)>> = vec![None; n]; // (rung_idx, is_5prime_strand)
+    let mut rung_count = 0usize;
+    for i in 0..n {
+        if let Some(j) = pair_of[i]
+            && i < j
+        {
+            rung_of[i] = Some((rung_count, true));
+            rung_of[j] = Some((rung_count, false));
+            rung_count += 1;
+        }
+    }
+
+    let twist = (360.0 / 11.0_f64).to_radians();
+    let rise = 3.25_f64;
+    let mut atoms = Vec::with_capacity(n * 20);
+
+    // Place every residue in strict 5'->3' order on single chain `chain_id`
+    let mut unpaired_counter = 0usize;
+    for (i, &b) in seq.iter().enumerate() {
+        if let Some((rung, is_5p)) = rung_of[i] {
+            let base_ang = (rung as f64) * twist;
+            let z = (rung as f64) * rise;
+            if is_5p {
+                push_aform_rna_nucleotide(
+                    &mut atoms,
+                    chain_id,
+                    (i + 1) as i32,
+                    b,
+                    base_ang,
+                    z,
+                    1.0,
+                    true,
+                );
+            } else {
+                push_aform_rna_nucleotide(
+                    &mut atoms,
+                    chain_id,
+                    (i + 1) as i32,
+                    b,
+                    base_ang + PI,
+                    z,
+                    -1.0,
+                    true,
+                );
+            }
+        } else {
+            // Smooth clash-free 3D apical hairpin / unpaired loop arc positioned above the stem top
+            // (or along a gentle single-stranded A-form sweep when there are no base pairs).
+            let (ang, z, rad_offset) = if rung_count > 0 {
+                // Find contiguous unpaired run [run_start..=run_end]
+                let mut run_start = i;
+                while run_start > 0 && rung_of[run_start - 1].is_none() {
+                    run_start -= 1;
+                }
+                let mut run_end = i;
+                while run_end + 1 < n && rung_of[run_end + 1].is_none() {
+                    run_end += 1;
+                }
+                let run_len = (run_end - run_start + 1) as f64;
+                let k = (i - run_start) as f64;
+                let frac = (k + 1.0) / (run_len + 1.0);
+                // Check if enclosed apical hairpin loop: both flanking residues are paired
+                let top_rung = rung_count.saturating_sub(1) as f64;
+                let base_ang = top_rung * twist;
+                if run_start > 0 && run_end + 1 < n {
+                    // Arch smoothly from 5' top strand (base_ang) to 3' top strand (base_ang + PI)
+                    let loop_ang = base_ang + frac * PI;
+                    let arch_height = 4.2 + 3.2 * (frac * PI).sin() + 0.55 * (k % 2.0);
+                    (loop_ang, top_rung * rise + arch_height, 2.2)
+                } else if run_start == 0 {
+                    // 5' single-stranded overhang extending downward along -Z
+                    let step = (run_end - i + 1) as f64;
+                    (-(step) * twist, -(step) * rise - 2.0, 1.5)
+                } else {
+                    // 3' single-stranded overhang extending below rung 0 on the 3' strand
+                    let step = (i - run_start + 1) as f64;
+                    (PI + step * twist, -(step) * rise - 2.0, 1.5)
+                }
+            } else {
+                let u = unpaired_counter as f64;
+                unpaired_counter += 1;
+                (u * twist, u * 3.8, 1.2)
+            };
+
+            let ca = ang.cos();
+            let sa = ang.sin();
+            let rad_p = 9.4 + rad_offset;
+            let rad_c4 = 8.1 + rad_offset;
+            let rad_c1 = 6.2 + rad_offset;
+            let p = [rad_p * ca, rad_p * sa, z - 0.5];
+            let op1 = [
+                (rad_p + 1.12) * ca - 0.55 * sa,
+                (rad_p + 1.12) * sa + 0.55 * ca,
+                z - 1.25,
+            ];
+            let op2 = [
+                (rad_p + 1.12) * ca + 0.55 * sa,
+                (rad_p + 1.12) * sa - 0.55 * ca,
+                z + 0.25,
+            ];
+            let o5 = [(rad_c4 + 0.65) * ca, (rad_c4 + 0.65) * sa, z - 0.15];
+            let c4 = [rad_c4 * ca, rad_c4 * sa, z];
+            let o3 = [
+                (rad_c4 + 0.25) * (ang + 0.18).cos(),
+                (rad_c4 + 0.25) * (ang + 0.18).sin(),
+                z + 1.05,
+            ];
+            let c1 = [rad_c1 * ca, rad_c1 * sa, z];
+            let rname = b.to_string();
+            for (nm, el, coords) in [
+                ("P", "P", p),
+                ("OP1", "O", op1),
+                ("OP2", "O", op2),
+                ("O5'", "O", o5),
+                ("C4'", "C", c4),
+                ("O3'", "O", o3),
+                ("C1'", "C", c1),
+            ] {
+                atoms.push(Atom {
+                    serial: atoms.len() + 1,
+                    name: nm.to_string(),
+                    element: el.to_string(),
+                    res_name: rname.clone(),
+                    res_code: b,
+                    res_class: ResidueClass::Rna,
+                    chain: chain_id,
+                    res_seq: (i + 1) as i32,
+                    icode: ' ',
+                    coords,
+                    occupancy: 1.0,
+                    b_factor: 92.0,
+                    formal_charge: canonical_rna_atom_charge(nm),
+                    is_hetatm: false,
+                });
+            }
+            // Point unpaired loop bases outward/tangentially so loop atoms never clash across the cap
+            let u_out = [ca, sa, 0.0];
+            let v_tan = [-sa, ca, 0.0];
+            let anchor_n = add3(c1, scale3(u_out, 1.47));
+            for (nm, el, x, y) in idealized_base_2d(b) {
+                let pos = add3(
+                    anchor_n,
+                    add3(scale3(u_out, x * 0.85), scale3(v_tan, y * 0.65)),
+                );
+                atoms.push(Atom {
+                    serial: atoms.len() + 1,
+                    name: nm.to_string(),
+                    element: el.to_string(),
+                    res_name: rname.clone(),
+                    res_code: b,
+                    res_class: ResidueClass::Rna,
+                    chain: chain_id,
+                    res_seq: (i + 1) as i32,
+                    icode: ' ',
+                    coords: pos,
+                    occupancy: 1.0,
+                    b_factor: 92.0,
+                    formal_charge: 0.0,
+                    is_hetatm: false,
+                });
+            }
+        }
+    }
+
+    let mol = finalize_biomolecule(
+        format!("rna_ss_{n}nt"),
+        format!("Built 3D RNA Topology ({n} nt, {rung_count} stem pairs)"),
         atoms,
         Vec::new(),
         false,
