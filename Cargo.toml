@@ -40,14 +40,14 @@ unreachable = "deny"
 craft-mcp-server = { git = "https://github.com/storytold/craft-libs", rev = "27d04cb16df5bcccf03ab7ba94fc34858d02ed2f" }
 
 # CraftBio shared libraries (pinned v2.5.0 release tag aligned with ArtCraft)
-craftbio-kb = { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v2.5.0" }
-craftbio-sandbox = { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v2.5.0" }
-craftbio-struct = { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v2.5.0" }
-craftbio-scene = { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v2.5.0" }
-craftbio-viewport = { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v2.5.0" }
-craftbio-report = { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v2.5.0" }
-craftbio-compute = { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v2.5.0" }
-craftbio-ui = { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v2.5.0" }
+craftbio-kb = { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v2.6.0" }
+craftbio-sandbox = { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v2.6.0" }
+craftbio-struct = { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v2.6.0" }
+craftbio-scene = { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v2.6.0" }
+craftbio-viewport = { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v2.6.0" }
+craftbio-report = { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v2.6.0" }
+craftbio-compute = { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v2.6.0" }
+craftbio-ui = { git = "https://github.com/acs-foundry/craftbio-libs", tag = "v2.6.0" }
 
 # Internal BiomolCraft biologics, modeling, physics & module crates (100% self-contained)
 bio-core = { path = "crates/bio-core" }

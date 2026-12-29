@@ -216,7 +216,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "710e8eae58854cdc1790fcb56cca04d712a17be849eeb81da2a724bf4bae2bc4"
 dependencies = [
  "anstyle",
- "unicode-width 0.2.3",
+ "unicode-width",
 ]
 
 [[package]]
@@ -1041,7 +1041,7 @@ checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
 dependencies = [
  "serde",
  "termcolor",
- "unicode-width 0.1.14",
+ "unicode-width",
 ]
 
 [[package]]
@@ -1681,8 +1681,8 @@ dependencies = [
 
 [[package]]
 name = "craftbio-compute"
-version = "2.5.0"
-source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.5.0#e65dc7a53319fc79d2b05de3c99403b894a4987e"
+version = "2.6.0"
+source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.6.0#3cddbc4dbc9020bc24c346af7ede5d23ead4f75a"
 dependencies = [
  "serde",
  "serde_json",
@@ -1691,8 +1691,8 @@ dependencies = [
 
 [[package]]
 name = "craftbio-kb"
-version = "2.5.0"
-source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.5.0#e65dc7a53319fc79d2b05de3c99403b894a4987e"
+version = "2.6.0"
+source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.6.0#3cddbc4dbc9020bc24c346af7ede5d23ead4f75a"
 dependencies = [
  "craftbio-compute",
  "craftbio-report",
@@ -1705,8 +1705,8 @@ dependencies = [
 
 [[package]]
 name = "craftbio-report"
-version = "2.5.0"
-source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.5.0#e65dc7a53319fc79d2b05de3c99403b894a4987e"
+version = "2.6.0"
+source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.6.0#3cddbc4dbc9020bc24c346af7ede5d23ead4f75a"
 dependencies = [
  "serde",
  "serde_json",
@@ -1714,8 +1714,8 @@ dependencies = [
 
 [[package]]
 name = "craftbio-sandbox"
-version = "2.5.0"
-source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.5.0#e65dc7a53319fc79d2b05de3c99403b894a4987e"
+version = "2.6.0"
+source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.6.0#3cddbc4dbc9020bc24c346af7ede5d23ead4f75a"
 dependencies = [
  "rustix 1.1.6",
  "serde",
@@ -1724,8 +1724,8 @@ dependencies = [
 
 [[package]]
 name = "craftbio-scene"
-version = "2.5.0"
-source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.5.0#e65dc7a53319fc79d2b05de3c99403b894a4987e"
+version = "2.6.0"
+source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.6.0#3cddbc4dbc9020bc24c346af7ede5d23ead4f75a"
 dependencies = [
  "craft-ipc",
  "crc32fast",
@@ -1737,8 +1737,8 @@ dependencies = [
 
 [[package]]
 name = "craftbio-struct"
-version = "2.5.0"
-source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.5.0#e65dc7a53319fc79d2b05de3c99403b894a4987e"
+version = "2.6.0"
+source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.6.0#3cddbc4dbc9020bc24c346af7ede5d23ead4f75a"
 dependencies = [
  "rayon",
  "serde",
@@ -1748,8 +1748,8 @@ dependencies = [
 
 [[package]]
 name = "craftbio-ui"
-version = "2.5.0"
-source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.5.0#e65dc7a53319fc79d2b05de3c99403b894a4987e"
+version = "2.6.0"
+source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.6.0#3cddbc4dbc9020bc24c346af7ede5d23ead4f75a"
 dependencies = [
  "craft-dialogs",
  "craft-i18n",
@@ -1768,8 +1768,8 @@ dependencies = [
 
 [[package]]
 name = "craftbio-viewport"
-version = "2.5.0"
-source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.5.0#e65dc7a53319fc79d2b05de3c99403b894a4987e"
+version = "2.6.0"
+source = "git+https://github.com/acs-foundry/craftbio-libs?tag=v2.6.0#3cddbc4dbc9020bc24c346af7ede5d23ead4f75a"
 dependencies = [
  "bytemuck",
  "craftbio-scene",
@@ -5672,12 +5672,6 @@ name = "unicode-segmentation"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
-
-[[package]]
-name = "unicode-width"
-version = "0.1.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dd6e30e90baa6f72411720665d41d89b9a3d039dc45b8faea1ddd07f617f6af"
 
 [[package]]
 name = "unicode-width"
